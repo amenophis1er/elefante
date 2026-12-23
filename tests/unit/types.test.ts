@@ -99,9 +99,16 @@ describe("createMemorySchema", () => {
 });
 
 describe("updateMemorySchema", () => {
+  it("rejects IDs that are not mem_ plus safe characters", () => {
+    for (const id of ["", "abc", "mem_", "../../notes", "mem_../x", "mem_a.b", "mem_a\n", `mem_${"a".repeat(65)}`]) {
+      expect(updateMemorySchema.safeParse({ id }).success).toBe(false);
+    }
+    expect(updateMemorySchema.safeParse({ id: "mem_V1StGXR8_Z5j" }).success).toBe(true);
+  });
+
   it("accepts partial update with just id and body", () => {
-    const result = updateMemorySchema.parse({ id: "abc", body: "new body" });
-    expect(result).toEqual({ id: "abc", body: "new body" });
+    const result = updateMemorySchema.parse({ id: "mem_abc123def456", body: "new body" });
+    expect(result).toEqual({ id: "mem_abc123def456", body: "new body" });
   });
 
   it("requires id", () => {
@@ -110,11 +117,11 @@ describe("updateMemorySchema", () => {
 
   it("enforces name max 100 chars when provided", () => {
     expect(() =>
-      updateMemorySchema.parse({ id: "abc", name: "a".repeat(101) })
+      updateMemorySchema.parse({ id: "mem_abc123def456", name: "a".repeat(101) })
     ).toThrow();
 
     const result = updateMemorySchema.parse({
-      id: "abc",
+      id: "mem_abc123def456",
       name: "a".repeat(100),
     });
     expect(result.name).toHaveLength(100);

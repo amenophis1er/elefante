@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { MEMORY_TYPES } from "./types.js";
+import { MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
 import { search, listMemories, invalidateCache } from "./indexer.js";
 import { isInitialized, pull, syncOnce, getConfig, flushBatch } from "./vault.js";
@@ -109,7 +109,7 @@ export async function startMcpServer(): Promise<void> {
     "memory_read",
     "Retrieve a specific memory by its ID.",
     {
-      id: z.string().describe("Memory ID (e.g. mem_abc123def456)"),
+      id: memoryIdSchema.describe("Memory ID (e.g. mem_abc123def456)"),
     },
     async ({ id }) => {
       try {
@@ -196,7 +196,7 @@ export async function startMcpServer(): Promise<void> {
     "memory_update",
     "Update an existing memory. Only provided fields are changed.",
     {
-      id: z.string().describe("Memory ID to update"),
+      id: memoryIdSchema.describe("Memory ID to update"),
       name: z.string().min(1).max(100).optional().describe("New title"),
       type: z.enum(MEMORY_TYPES).optional().describe("New type"),
       body: z.string().min(1).optional().describe("New content"),
@@ -227,7 +227,7 @@ export async function startMcpServer(): Promise<void> {
     "memory_delete",
     "Permanently delete a memory. The content is preserved in Git history.",
     {
-      id: z.string().describe("Memory ID to delete"),
+      id: memoryIdSchema.describe("Memory ID to delete"),
     },
     async ({ id }) => {
       try {

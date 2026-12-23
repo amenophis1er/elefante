@@ -7,7 +7,7 @@ import { userInfo } from "node:os";
 import { createMemory, readMemory, updateMemory, deleteMemory, touchMemory } from "./memory.js";
 import { search, listMemories, invalidateCache } from "./indexer.js";
 import * as vault from "./vault.js";
-import { createMemorySchema, updateMemorySchema } from "./types.js";
+import { createMemorySchema, isValidMemoryId, updateMemorySchema } from "./types.js";
 import type { MemoryType } from "./types.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -239,6 +239,11 @@ export async function startServer(options: ServeOptions = {}): Promise<{ url: st
       const route = matchRoute(req.method ?? "GET", pathname);
       if (!route) {
         error(res, "Not found", 404);
+        return;
+      }
+
+      if (route.id !== undefined && !isValidMemoryId(route.id)) {
+        error(res, "Invalid memory ID");
         return;
       }
 

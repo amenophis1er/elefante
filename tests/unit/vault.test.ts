@@ -24,6 +24,7 @@ import {
 } from "../../src/vault.js";
 
 import { execSync } from "node:child_process";
+import { basename } from "node:path";
 
 describe("vault", () => {
   let cleanup: () => void;
@@ -72,6 +73,19 @@ describe("vault", () => {
 
   it("writeVaultFile throws on path traversal", () => {
     expect(() => writeVaultFile("../outside", "data")).toThrow("traversal");
+  });
+
+  it("rejects a sibling directory that shares the vault's name as a prefix", () => {
+    const sibling = `../${basename(mockVaultDir.value)}-other/secret.md`;
+    expect(() => readVaultFile(sibling)).toThrow("traversal");
+    expect(() => writeVaultFile(sibling, "data")).toThrow("traversal");
+    expect(() => deleteVaultFile(sibling)).toThrow("traversal");
+    expect(() => vaultFileExists(sibling)).toThrow("traversal");
+  });
+
+  it("allows file names that merely start with two dots", () => {
+    writeVaultFile("..notes.txt", "fine");
+    expect(readVaultFile("..notes.txt")).toBe("fine");
   });
 
   it("isInitialized returns true for temp vault with .git", () => {

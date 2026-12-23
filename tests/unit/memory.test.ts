@@ -18,6 +18,8 @@ import {
   listAllMemories,
 } from "../../src/memory.js";
 
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { SAMPLE_CREATE_INPUT } from "../helpers/fixtures.js";
 
 function isValidISO(s: string): boolean {
@@ -71,6 +73,20 @@ describe("memory", () => {
 
   it("readMemory returns null for non-existent ID", () => {
     expect(readMemory("mem_doesnotexist")).toBeNull();
+  });
+
+  it("ignores IDs that point outside the memory folders, and leaves the target alone", async () => {
+    // Without validation, memories/user/../../notes.md resolves to this file
+    const target = join(mockVaultDir.value, "notes.md");
+    const content = "---\nid: x\ntype: user\nname: Private\n---\nsecret\n";
+    writeFileSync(target, content);
+
+    for (const id of ["../../notes", "mem_../../../notes", "mem_a/../../../notes"]) {
+      expect(readMemory(id)).toBeNull();
+      expect(await updateMemory({ id, body: "overwritten" })).toBeNull();
+      expect(await deleteMemory(id)).toBe(false);
+    }
+    expect(readFileSync(target, "utf-8")).toBe(content);
   });
 
   it("updateMemory changes specified fields, updates updated_at, preserves unchanged fields", async () => {

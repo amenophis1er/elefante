@@ -8,7 +8,7 @@ import * as vault from "./vault.js";
 import { startMcpServer } from "./mcp-server.js";
 import { startServer } from "./server.js";
 import type { MemoryType } from "./types.js";
-import { MEMORY_TYPES } from "./types.js";
+import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
 import { discoverClaudeMemories, importClaudeMemories } from "./import-claude.js";
 
 const require = createRequire(import.meta.url);
@@ -116,6 +116,7 @@ program
   .argument("<id>", "Memory ID")
   .action(async (id: string) => {
     ensureInit();
+    ensureValidId(id);
     const memory = readMemory(id);
     if (!memory) {
       console.error(`Memory ${id} not found`);
@@ -165,6 +166,7 @@ program
   .argument("<id>", "Memory ID")
   .action(async (id: string) => {
     ensureInit();
+    ensureValidId(id);
     const deleted = await deleteMemory(id);
     if (!deleted) {
       console.error(`Memory ${id} not found`);
@@ -246,6 +248,13 @@ program
 function ensureInit(): void {
   if (!vault.isInitialized()) {
     console.error("Vault not initialized. Run `elefante init <repo-url>` first.");
+    process.exit(1);
+  }
+}
+
+function ensureValidId(id: string): void {
+  if (!isValidMemoryId(id)) {
+    console.error(`Invalid memory ID: ${id}. Expected something like mem_abc123def456.`);
     process.exit(1);
   }
 }

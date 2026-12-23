@@ -9,7 +9,7 @@ import type {
   CreateMemoryInput,
   UpdateMemoryInput,
 } from "./types.js";
-import { MEMORY_TYPES } from "./types.js";
+import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
 import {
   readVaultFile,
   writeVaultFile,
@@ -99,6 +99,9 @@ export async function createMemory(input: CreateMemoryInput): Promise<Memory> {
 }
 
 export function readMemory(id: string): Memory | null {
+  // Update, delete and touch all look the memory up here before building a path from its ID
+  if (!isValidMemoryId(id)) return null;
+
   for (const type of MEMORY_TYPES) {
     const path = memoryPath(type, id);
     if (vaultFileExists(path)) {

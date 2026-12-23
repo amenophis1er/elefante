@@ -13,6 +13,7 @@ vi.mock("../../src/auth.js", () => ({
 
 import { createMemory } from "../../src/memory.js";
 import { startServer } from "../../src/server.js";
+import { flushBatch } from "../../src/vault.js";
 
 describe("dashboard API memory IDs", () => {
   let cleanup: () => void;
@@ -31,7 +32,9 @@ describe("dashboard API memory IDs", () => {
     request = (id, init) => fetch(`${url.origin}/api/memories/${id}`, { ...init, headers });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Reading a memory queues a commit; let it finish before deleting the vault
+    await flushBatch();
     close();
     cleanup();
   });

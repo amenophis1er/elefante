@@ -81,7 +81,7 @@ describe("memory", () => {
     const content = "---\nid: x\ntype: user\nname: Private\n---\nsecret\n";
     writeFileSync(target, content);
 
-    for (const id of ["../../notes", "mem_../../../notes", "mem_a/../../../notes"]) {
+    for (const id of ["../../notes", "mem_../../../../notes", "mem_a/../../../notes"]) {
       expect(readMemory(id)).toBeNull();
       expect(await updateMemory({ id, body: "overwritten" })).toBeNull();
       expect(await deleteMemory(id)).toBe(false);

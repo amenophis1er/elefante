@@ -1,7 +1,6 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
-import matter from "gray-matter";
 import type {
   Memory,
   MemoryMeta,
@@ -21,6 +20,7 @@ import {
   getConfig,
 } from "./vault.js";
 import { VAULT_DIR } from "./auth.js";
+import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { rebuildIndex } from "./indexer.js";
 
 function generateId(): string {
@@ -37,7 +37,7 @@ function now(): string {
 
 function serializeMemory(memory: Memory): string {
   const { body, ...frontmatterData } = memory;
-  return matter.stringify(body, frontmatterData);
+  return stringifyFrontmatter(body, frontmatterData);
 }
 
 /**
@@ -45,7 +45,7 @@ function serializeMemory(memory: Memory): string {
  * or be hostile, and trusting it would make update and delete act on another file.
  */
 function parseMemoryFile(content: string, type: MemoryType, id: string): Memory {
-  const { data, content: body } = matter(content);
+  const { data, body } = parseFrontmatter(content);
   return {
     id,
     type,

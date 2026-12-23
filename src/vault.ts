@@ -6,7 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import type { SyncResult, VaultConfig } from "./types.js";
@@ -86,7 +86,8 @@ export function getConfig(): VaultConfig {
 
 function safePath(relativePath: string): string {
   const full = resolve(VAULT_DIR, relativePath);
-  if (!full.startsWith(resolve(VAULT_DIR))) {
+  const fromVault = relative(resolve(VAULT_DIR), full);
+  if (fromVault === ".." || fromVault.startsWith(`..${sep}`) || isAbsolute(fromVault)) {
     throw new Error(`Path traversal denied: ${relativePath}`);
   }
   return full;

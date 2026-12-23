@@ -15,6 +15,7 @@ import {
   readVaultFile,
   deleteVaultFile,
   vaultFileExists,
+  init,
   isInitialized,
   getConfig,
   commit,
@@ -24,7 +25,9 @@ import {
 } from "../../src/vault.js";
 
 import { execSync } from "node:child_process";
-import { basename } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 
 describe("vault", () => {
   let cleanup: () => void;
@@ -86,6 +89,73 @@ describe("vault", () => {
   it("allows file names that merely start with two dots", () => {
     writeVaultFile("..notes.txt", "fine");
     expect(readVaultFile("..notes.txt")).toBe("fine");
+  });
+
+  describe("symlinks", () => {
+    let outside: string;
+
+    beforeEach(() => {
+      outside = mkdtempSync(join(tmpdir(), "elefante-outside-"));
+      writeFileSync(join(outside, "secret.md"), "secret");
+    });
+
+    afterEach(() => {
+      rmSync(outside, { recursive: true, force: true });
+    });
+
+    it("refuses a linked file, and leaves its target alone", () => {
+      symlinkSync(join(outside, "secret.md"), join(mockVaultDir.value, "link.md"));
+      expect(vaultFileExists("link.md")).toBe(false);
+      expect(() => readVaultFile("link.md")).toThrow("Symlinks");
+      expect(() => writeVaultFile("link.md", "changed")).toThrow("Symlinks");
+      expect(() => deleteVaultFile("link.md")).toThrow("Symlinks");
+      expect(readFileSync(join(outside, "secret.md"), "utf-8")).toBe("secret");
+    });
+
+    it("refuses a linked directory", () => {
+      symlinkSync(outside, join(mockVaultDir.value, "linked"));
+      expect(vaultFileExists("linked/secret.md")).toBe(false);
+      expect(() => readVaultFile("linked/secret.md")).toThrow("Symlinks");
+      expect(() => writeVaultFile("linked/new/file.md", "x")).toThrow("Symlinks");
+      expect(existsSync(join(outside, "new"))).toBe(false);
+    });
+
+    it("doesn't create the target of a dangling link", () => {
+      symlinkSync(join(outside, "new.md"), join(mockVaultDir.value, "dangling.md"));
+      expect(() => writeVaultFile("dangling.md", "x")).toThrow("Symlinks");
+      expect(existsSync(join(outside, "new.md"))).toBe(false);
+    });
+
+    it("ignores a linked config file", () => {
+      writeFileSync(join(outside, "config.yaml"), "memory:\n  max_body_length: 1\n");
+      const config = join(mockVaultDir.value, ".elefante", "config.yaml");
+      rmSync(config);
+      symlinkSync(join(outside, "config.yaml"), config);
+      expect(getConfig().memory.max_body_length).toBe(10000);
+    });
+
+    it("still works when the vault itself is reached through a link", () => {
+      const link = join(outside, "vault");
+      symlinkSync(mockVaultDir.value, link);
+      mockVaultDir.value = link;
+      writeVaultFile("a/b.md", "fine");
+      expect(readVaultFile("a/b.md")).toBe("fine");
+    });
+
+    it("init refuses to write through links in the cloned repo", async () => {
+      const source = join(outside, "source");
+      const target = join(outside, "target");
+      mkdirSync(source);
+      mkdirSync(target);
+      symlinkSync(target, join(source, "memories"));
+      execSync(
+        "git init -q && git add . && git -c user.name=t -c user.email=t@example.com commit -qm x",
+        { cwd: source, stdio: "pipe" }
+      );
+      mockVaultDir.value = join(outside, "clone");
+      await expect(init(source)).rejects.toThrow("Symlinks");
+      expect(existsSync(join(target, "user"))).toBe(false);
+    });
   });
 
   it("isInitialized returns true for temp vault with .git", () => {

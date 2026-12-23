@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,8 @@ import { DEFAULT_VAULT_CONFIG } from "./types.js";
 import { VAULT_DIR } from "./auth.js";
 
 const exec = promisify(execFile);
+
+const CONFIG_FILE = ".elefante/config.yaml";
 
 function git(args: string[], cwd?: string) {
   return exec("git", args, { cwd: cwd ?? VAULT_DIR });
@@ -41,22 +44,16 @@ export async function init(repoUrl: string): Promise<void> {
     "index",
     ".elefante",
   ];
+  // .gitkeep files create the directories and keep them tracked while empty
   for (const dir of dirs) {
-    mkdirSync(join(VAULT_DIR, dir), { recursive: true });
+    if (!vaultFileExists(`${dir}/.gitkeep`)) {
+      writeVaultFile(`${dir}/.gitkeep`, "");
+    }
   }
 
   // Write default config if not present
-  const configPath = join(VAULT_DIR, ".elefante", "config.yaml");
-  if (!existsSync(configPath)) {
-    writeFileSync(configPath, YAML.stringify(DEFAULT_VAULT_CONFIG));
-  }
-
-  // Write .gitkeep files so empty dirs are tracked
-  for (const dir of dirs) {
-    const keepFile = join(VAULT_DIR, dir, ".gitkeep");
-    if (!existsSync(keepFile)) {
-      writeFileSync(keepFile, "");
-    }
+  if (!vaultFileExists(CONFIG_FILE)) {
+    writeVaultFile(CONFIG_FILE, YAML.stringify(DEFAULT_VAULT_CONFIG));
   }
 
   await git(["add", "."]);
@@ -69,11 +66,10 @@ export async function init(repoUrl: string): Promise<void> {
 }
 
 export function getConfig(): VaultConfig {
-  const configPath = join(VAULT_DIR, ".elefante", "config.yaml");
-  if (!existsSync(configPath)) {
+  if (!vaultFileExists(CONFIG_FILE)) {
     return DEFAULT_VAULT_CONFIG;
   }
-  const raw = readFileSync(configPath, "utf-8");
+  const raw = readVaultFile(CONFIG_FILE);
   const parsed = YAML.parse(raw) ?? {};
   return {
     ...DEFAULT_VAULT_CONFIG,
@@ -93,25 +89,48 @@ function safePath(relativePath: string): string {
   return full;
 }
 
+/**
+ * Whether the path is, or goes through, a symlink inside the vault. A synced vault could
+ * contain one that leads to any file on this computer. The vault itself may be a symlink.
+ */
+function hasSymlink(fullPath: string): boolean {
+  let current = resolve(VAULT_DIR);
+  for (const part of relative(current, fullPath).split(sep)) {
+    current = join(current, part);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+function safeFilePath(relativePath: string): string {
+  const full = safePath(relativePath);
+  if (hasSymlink(full)) {
+    throw new Error(`Symlinks are not allowed in the vault: ${relativePath}`);
+  }
+  return full;
+}
+
 export function readVaultFile(relativePath: string): string {
-  return readFileSync(safePath(relativePath), "utf-8");
+  return readFileSync(safeFilePath(relativePath), "utf-8");
 }
 
 export function writeVaultFile(relativePath: string, content: string): void {
-  const fullPath = safePath(relativePath);
+  const fullPath = safeFilePath(relativePath);
   mkdirSync(dirname(fullPath), { recursive: true });
   writeFileSync(fullPath, content);
 }
 
 export function deleteVaultFile(relativePath: string): void {
-  const fullPath = safePath(relativePath);
+  const fullPath = safeFilePath(relativePath);
   if (existsSync(fullPath)) {
     rmSync(fullPath);
   }
 }
 
+/** False for symlinks, so they are skipped like missing files instead of being followed. */
 export function vaultFileExists(relativePath: string): boolean {
-  return existsSync(safePath(relativePath));
+  const fullPath = safePath(relativePath);
+  return !hasSymlink(fullPath) && existsSync(fullPath);
 }
 
 export async function commit(message: string, files: string[]): Promise<void> {

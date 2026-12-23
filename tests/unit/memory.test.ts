@@ -15,10 +15,11 @@ import {
   readMemory,
   updateMemory,
   deleteMemory,
+  touchMemory,
   listAllMemories,
 } from "../../src/memory.js";
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SAMPLE_CREATE_INPUT } from "../helpers/fixtures.js";
 
@@ -97,6 +98,48 @@ describe("memory", () => {
     );
     expect(listAllMemories().map((m) => m.id)).toContain(id);
     expect(readMemory(id)?.name).toBe("Mine");
+  });
+
+  describe("files that lie about where they are", () => {
+    const file = (id: string, type: string, name: string) =>
+      `---\nid: ${id}\ntype: "${type}"\nname: ${name}\ncreated_at: "2026-01-01T00:00:00Z"\nupdated_at: "2026-01-01T00:00:00Z"\n---\nbody\n`;
+    const path = (...parts: string[]) => join(mockVaultDir.value, ...parts);
+
+    it("takes the ID and type from the location, not the frontmatter", () => {
+      writeFileSync(path("memories/user/mem_mine.md"), file("mem_other", "project", "Mine"));
+      expect(readMemory("mem_mine")).toMatchObject({ id: "mem_mine", type: "user", name: "Mine" });
+      expect(listAllMemories()).toMatchObject([{ id: "mem_mine", type: "user", name: "Mine" }]);
+    });
+
+    it("update and delete act on the memory itself, not where its type points", async () => {
+      writeFileSync(path("mem_evil.md"), "keep");
+      writeFileSync(path("memories/user/mem_evil.md"), file("mem_evil", "..", "Evil"));
+
+      expect((await updateMemory({ id: "mem_evil", body: "new" }))?.body).toBe("new");
+      expect(await deleteMemory("mem_evil")).toBe(true);
+      expect(existsSync(path("memories/user/mem_evil.md"))).toBe(false);
+      expect(readFileSync(path("mem_evil.md"), "utf-8")).toBe("keep");
+    });
+
+    it("skips linked memory files", async () => {
+      writeFileSync(path("target.md"), file("mem_link", "user", "Linked"));
+      symlinkSync(path("target.md"), path("memories/user/mem_link.md"));
+
+      expect(readMemory("mem_link")).toBeNull();
+      expect(listAllMemories()).toEqual([]);
+      await touchMemory("mem_link");
+      expect(await updateMemory({ id: "mem_link", body: "new" })).toBeNull();
+      expect(await deleteMemory("mem_link")).toBe(false);
+      expect(readFileSync(path("target.md"), "utf-8")).toBe(file("mem_link", "user", "Linked"));
+    });
+
+    it("keeps the memory when changing its type fails", async () => {
+      const created = await createMemory(SAMPLE_CREATE_INPUT);
+      symlinkSync(path("nowhere.md"), path(`memories/project/${created.id}.md`));
+
+      await expect(updateMemory({ id: created.id, type: "project" })).rejects.toThrow("Symlinks");
+      expect(readMemory(created.id)?.body).toBe(created.body);
+    });
   });
 
   it("updateMemory changes specified fields, updates updated_at, preserves unchanged fields", async () => {

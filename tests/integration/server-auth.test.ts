@@ -13,14 +13,13 @@ vi.mock("../../src/auth.js", () => ({
 
 import { createMemory, listAllMemories, readMemory } from "../../src/memory.js";
 import { DEV_API_PORT, startServer, viteDevUrl, type ServeOptions } from "../../src/server.js";
-import { flushBatch } from "../../src/vault.js";
 import viteConfig from "../../vite.config.js";
 import pkg from "../../package.json" with { type: "json" };
 
 const OTHER_SITE = { Origin: "https://example.com" };
 
 describe("dashboard API access", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
   let close: () => void;
   let origin: string;
   let token: string;
@@ -38,9 +37,8 @@ describe("dashboard API access", () => {
   });
 
   afterEach(async () => {
-    await flushBatch();
     close();
-    cleanup();
+    await cleanup();
   });
 
   it("rejects requests without the right token, and changes nothing", async () => {

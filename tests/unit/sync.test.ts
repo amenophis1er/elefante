@@ -60,7 +60,7 @@ import {
 } from "../../src/vault.js";
 
 describe("sync functions", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
 
   beforeEach(async () => {
     const v = await createTempVault();
@@ -68,8 +68,8 @@ describe("sync functions", () => {
     cleanup = v.cleanup;
   });
 
-  afterEach(() => {
-    cleanup();
+  afterEach(async () => {
+    await cleanup();
   });
 
   it("pullBeforeWrite does not throw when no remote", async () => {
@@ -101,7 +101,7 @@ describe("sync functions", () => {
 });
 
 describe("pullBeforeWrite conflict handling", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
 
   beforeEach(async () => {
     const v = await createTempVault();
@@ -109,8 +109,8 @@ describe("pullBeforeWrite conflict handling", () => {
     cleanup = v.cleanup;
   });
 
-  afterEach(() => {
-    cleanup();
+  afterEach(async () => {
+    await cleanup();
     mockExecFile.handler = null;
   });
 
@@ -132,7 +132,7 @@ describe("pullBeforeWrite conflict handling", () => {
 });
 
 describe("syncOnce with mocked git", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
 
   beforeEach(async () => {
     const v = await createTempVault();
@@ -140,8 +140,8 @@ describe("syncOnce with mocked git", () => {
     cleanup = v.cleanup;
   });
 
-  afterEach(() => {
-    cleanup();
+  afterEach(async () => {
+    await cleanup();
     mockExecFile.handler = null;
   });
 

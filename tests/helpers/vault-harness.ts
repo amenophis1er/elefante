@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { flushBatch } from "../../src/vault.js";
 
 const DEFAULT_CONFIG_YAML = `version: "0.1"
 default_profile: null
@@ -40,10 +41,10 @@ sync:
  * ```typescript
  * const vault = await createTempVault();
  * mockVaultDir.value = vault.dir;
- * // in afterEach: vault.cleanup();
+ * // in afterEach: await vault.cleanup();
  * ```
  */
-export async function createTempVault(): Promise<{ dir: string; cleanup: () => void }> {
+export async function createTempVault(): Promise<{ dir: string; cleanup: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), "elefante-test-"));
 
   // Init git repo
@@ -77,7 +78,9 @@ export async function createTempVault(): Promise<{ dir: string; cleanup: () => v
 
   return {
     dir,
-    cleanup: () => {
+    cleanup: async () => {
+      // Searching and reading queue a background commit, which must not race the deletion
+      await flushBatch();
       rmSync(dir, { recursive: true, force: true });
     },
   };

@@ -99,11 +99,13 @@ describe("createMemorySchema", () => {
 });
 
 describe("updateMemorySchema", () => {
-  it("rejects IDs that are not mem_ plus safe characters", () => {
-    for (const id of ["", "abc", "mem_", "../../notes", "mem_../x", "mem_a.b", "mem_a\n", `mem_${"a".repeat(65)}`]) {
+  it("accepts only IDs that stay a single mem_ file name", () => {
+    for (const id of ["", "abc", "mem_", "../../notes", "mem_../x", "mem_..\\x", "mem_a\n", "mem_a\0"]) {
       expect(updateMemorySchema.safeParse({ id }).success).toBe(false);
     }
-    expect(updateMemorySchema.safeParse({ id: "mem_V1StGXR8_Z5j" }).success).toBe(true);
+    for (const id of ["mem_V1StGXR8_Z5j", "mem_my.note", "mem_my note"]) {
+      expect(updateMemorySchema.safeParse({ id }).success).toBe(true);
+    }
   });
 
   it("accepts partial update with just id and body", () => {

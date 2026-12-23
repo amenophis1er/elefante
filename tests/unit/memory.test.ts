@@ -89,6 +89,16 @@ describe("memory", () => {
     expect(readFileSync(target, "utf-8")).toBe(content);
   });
 
+  it("keeps hand-made file names usable", async () => {
+    const id = "mem_my.note";
+    writeFileSync(
+      join(mockVaultDir.value, "memories/user", `${id}.md`),
+      `---\nid: ${id}\ntype: user\nname: Mine\n---\nbody\n`
+    );
+    expect(listAllMemories().map((m) => m.id)).toContain(id);
+    expect(readMemory(id)?.name).toBe("Mine");
+  });
+
   it("updateMemory changes specified fields, updates updated_at, preserves unchanged fields", async () => {
     const created = await createMemory(SAMPLE_CREATE_INPUT);
     const updated = await updateMemory({

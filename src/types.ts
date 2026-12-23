@@ -115,12 +115,13 @@ export type AuthMethod =
 // Zod schemas for validation
 
 /**
- * Memory IDs become file names, so only `mem_` plus nanoid characters is allowed.
- * Generated IDs have 12 characters after the prefix; hand-made ones may differ.
+ * Memory IDs become file names. Starting with `mem_` and containing no path separator
+ * or control character keeps them a single file name inside the memory folders.
+ * Generated IDs are `mem_` plus 12 nanoid characters; hand-made files may use others.
  */
 export const memoryIdSchema = z
   .string()
-  .regex(/^mem_[A-Za-z0-9_-]{1,64}$/, "Invalid memory ID (expected something like mem_abc123def456)");
+  .regex(/^mem_[^/\\\x00-\x1f\x7f]+$/, "Invalid memory ID (expected something like mem_abc123def456)");
 
 export function isValidMemoryId(id: string): boolean {
   return memoryIdSchema.safeParse(id).success;

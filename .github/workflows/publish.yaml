@@ -16,16 +16,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           registry-url: "https://registry.npmjs.org"
       - run: npm ci
       - run: npm run build
 
-      # Publish to npm
+      # Publish to npm (trusted publishing over OIDC, no token; needs npm 11.5.1+, so Node 24)
       - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       # Update server.json version from tag
       - name: Update server.json version

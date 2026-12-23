@@ -24,7 +24,7 @@ import { createMemory } from "../../src/memory.js";
 import { startMcpServer } from "../../src/mcp-server.js";
 
 describe("MCP tool memory IDs", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
   let client: Client;
 
   beforeEach(async () => {
@@ -39,8 +39,8 @@ describe("MCP tool memory IDs", () => {
   });
 
   afterEach(async () => {
+    await cleanup();
     await client.close();
-    cleanup();
   });
 
   it.each([

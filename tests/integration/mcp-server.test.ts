@@ -318,7 +318,7 @@ function resolveProfileFilter(
 // --- Tests ---
 
 describe("MCP server integration", () => {
-  let vaultCleanup: () => void;
+  let vaultCleanup: () => Promise<void>;
   let mcpCleanup: () => Promise<void>;
   let client: Client;
 
@@ -335,7 +335,7 @@ describe("MCP server integration", () => {
 
   afterEach(async () => {
     await mcpCleanup();
-    vaultCleanup();
+    await vaultCleanup();
   });
 
   it("lists all registered tools", async () => {

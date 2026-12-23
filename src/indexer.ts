@@ -58,6 +58,19 @@ export function stem(word: string): string {
   return word;
 }
 
+// --- Word tables ---
+
+// Words come from memories and queries, and some, like "constructor", are also names of
+// properties every plain object inherits. So tables have no prototype, and lookups skip it.
+
+function createTable<T>(): Record<string, T> {
+  return Object.create(null);
+}
+
+function lookup<T>(table: Record<string, T>, word: string): T | undefined {
+  return Object.hasOwn(table, word) ? table[word] : undefined;
+}
+
 // --- Synonym dictionary ---
 
 const SYNONYMS: Record<string, string[]> = {
@@ -119,7 +132,7 @@ function expandWithSynonyms(keywords: string[], rawQueryWords?: string[]): strin
   if (rawQueryWords) {
     for (const w of rawQueryWords) {
       const lower = w.toLowerCase();
-      const syns = SYNONYMS[lower];
+      const syns = lookup(SYNONYMS, lower);
       if (syns) {
         expanded.add(lower);
         for (const s of syns) expanded.add(s);
@@ -127,7 +140,7 @@ function expandWithSynonyms(keywords: string[], rawQueryWords?: string[]): strin
     }
   }
   for (const kw of keywords) {
-    const syns = SYNONYMS[kw];
+    const syns = lookup(SYNONYMS, kw);
     if (syns) for (const s of syns) expanded.add(s);
   }
   return [...expanded];
@@ -166,13 +179,13 @@ export async function rebuildIndex(): Promise<void> {
   };
 
   const fields = {
-    name: {} as Record<string, string[]>,
-    description: {} as Record<string, string[]>,
-    tags: {} as Record<string, string[]>,
-    body: {} as Record<string, string[]>,
+    name: createTable<string[]>(),
+    description: createTable<string[]>(),
+    tags: createTable<string[]>(),
+    body: createTable<string[]>(),
   };
-  const trigramIndex: Record<string, string[]> = {};
-  const df: Record<string, number> = {};
+  const trigramIndex = createTable<string[]>();
+  const df = createTable<number>();
 
   for (const memory of memories) {
     const termsInDoc = new Set<string>();
@@ -318,11 +331,11 @@ export async function search(
 
   // Field-weighted keyword scoring with BM25 IDF
   for (const term of queryExpanded) {
-    const termIdf = idf(index.df[term] ?? 0, index.docCount);
+    const termIdf = idf(lookup(index.df, term) ?? 0, index.docCount);
 
     for (const [field, weight] of Object.entries(FIELD_WEIGHTS)) {
       const postingList = index.fields[field as keyof typeof index.fields] ?? {};
-      const ids = postingList[term] ?? [];
+      const ids = lookup(postingList, term) ?? [];
       for (const id of ids) {
         scores.set(id, (scores.get(id) ?? 0) + termIdf * weight);
       }
@@ -331,7 +344,7 @@ export async function search(
 
   // Trigram scoring (low weight, helps with fuzzy/prefix matching)
   for (const trigram of queryTrigrams) {
-    const ids = index.trigrams[trigram] ?? [];
+    const ids = lookup(index.trigrams, trigram) ?? [];
     for (const id of ids) {
       scores.set(id, (scores.get(id) ?? 0) + 0.3);
     }

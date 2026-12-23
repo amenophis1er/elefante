@@ -28,7 +28,7 @@ function isValidISO(s: string): boolean {
 }
 
 describe("memory", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
 
   beforeEach(async () => {
     const vault = await createTempVault();
@@ -36,8 +36,8 @@ describe("memory", () => {
     cleanup = vault.cleanup;
   });
 
-  afterEach(() => {
-    cleanup();
+  afterEach(async () => {
+    await cleanup();
   });
 
   it("createMemory returns a Memory with correct id format, name, type, body", async () => {

@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 describe("vault", () => {
-  let cleanup: () => void;
+  let cleanup: () => Promise<void>;
 
   beforeEach(async () => {
     const vault = await createTempVault();
@@ -38,8 +38,8 @@ describe("vault", () => {
     cleanup = vault.cleanup;
   });
 
-  afterEach(() => {
-    cleanup();
+  afterEach(async () => {
+    await cleanup();
   });
 
   it("writeVaultFile + readVaultFile round-trip", () => {

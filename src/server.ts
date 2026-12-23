@@ -162,12 +162,30 @@ function matchRoute(method: string, pathname: string): { handler: RouteHandler; 
 
   // Try parameterized routes
   const segments = pathname.split("/");
-  if (segments.length >= 4 && segments[1] === "api" && segments[2] === "memories" && segments[3]) {
+  if (segments.length === 4 && segments[1] === "api" && segments[2] === "memories" && segments[3]) {
     const paramRoute = `${method} /api/memories/:id`;
     if (apiRoutes[paramRoute]) return { handler: apiRoutes[paramRoute], id: segments[3] };
   }
 
   return null;
+}
+
+/** The memory ID a URL segment stands for, or null when it isn't a valid one. */
+function decodeMemoryId(segment: string): string | null {
+  try {
+    const id = decodeURIComponent(segment);
+    return isValidMemoryId(id) ? id : null;
+  } catch {
+    return null; // broken percent-encoding
+  }
+}
+
+function parseUrl(req: IncomingMessage): URL | null {
+  try {
+    return new URL(req.url ?? "/", `http://${req.headers.host}`);
+  } catch {
+    return null;
+  }
 }
 
 function serveStatic(res: ServerResponse, pathname: string): void {
@@ -214,8 +232,12 @@ export async function startServer(options: ServeOptions = {}): Promise<{ url: st
   const token = randomUUID();
   const port = options.port ?? 0; // 0 = random free port
 
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const url = parseUrl(req);
+    if (!url) {
+      error(res, "Bad request");
+      return;
+    }
     const pathname = url.pathname;
     const query = parseQuery(url);
 
@@ -237,13 +259,18 @@ export async function startServer(options: ServeOptions = {}): Promise<{ url: st
         return;
       }
 
-      if (route.id !== undefined && !isValidMemoryId(route.id)) {
-        error(res, "Invalid memory ID");
-        return;
+      let id: string | undefined;
+      if (route.id !== undefined) {
+        const decoded = decodeMemoryId(route.id);
+        if (decoded === null) {
+          error(res, "Invalid memory ID");
+          return;
+        }
+        id = decoded;
       }
 
       try {
-        await route.handler(req, res, { path: pathname, query, id: route.id });
+        await route.handler(req, res, { path: pathname, query, id });
       } catch (err) {
         const message = err instanceof Error ? err.message : "Internal server error";
         error(res, message, 500);
@@ -262,10 +289,20 @@ export async function startServer(options: ServeOptions = {}): Promise<{ url: st
     }
 
     serveStatic(res, pathname);
+  };
+
+  const server = createServer((req, res) => {
+    // An error that escapes here would otherwise stop the whole process
+    handleRequest(req, res).catch(() => {
+      if (res.headersSent) res.destroy();
+      else error(res, "Internal server error", 500);
+    });
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject); // for example, the port is taken
     server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
       const addr = server.address();
       const actualPort = typeof addr === "object" && addr ? addr.port : port;
       const url = `http://127.0.0.1:${actualPort}?token=${token}`;

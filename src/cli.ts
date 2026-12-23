@@ -231,10 +231,20 @@ program
       process.exit(1);
     }
     const port = opts.dev ? DEV_API_PORT : opts.port ? parseInt(opts.port, 10) : undefined;
-    const { url } = await startServer({ port, open: opts.open && !opts.dev });
-    console.log(`\nElefante dashboard`);
-    console.log(`${opts.dev ? viteDevUrl(url) : url}\n`);
-    console.log(`Press Ctrl+C to stop.`);
+    try {
+      const { url } = await startServer({ port, open: opts.open && !opts.dev });
+      console.log(`\nElefante dashboard`);
+      console.log(`${opts.dev ? viteDevUrl(url) : url}\n`);
+      console.log(`Press Ctrl+C to stop.`);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") {
+        const fix = opts.dev ? "Stop the program using it." : "Choose another one, or leave out --port.";
+        console.error(`Port ${port} is already in use. ${fix}`);
+      } else {
+        console.error(`Error: ${err instanceof Error ? err.message : err}`);
+      }
+      process.exit(1); // npm run dev relies on this to stop Vite too
+    }
   });
 
 program

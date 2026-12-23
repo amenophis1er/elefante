@@ -197,9 +197,9 @@ function serveStatic(res: ServerResponse, pathname: string): void {
   }
 }
 
-/** The same dashboard link, through the Vite dev server (port set in vite.config.ts). */
+/** The same dashboard link, through the Vite dev server (address set in vite.config.ts). */
 export function viteDevUrl(dashboardUrl: string): string {
-  return `http://localhost:5173/${new URL(dashboardUrl).search}`;
+  return `http://127.0.0.1:5173/${new URL(dashboardUrl).search}`;
 }
 
 export interface ServeOptions {

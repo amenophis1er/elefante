@@ -80,15 +80,27 @@ describe("dashboard API access", () => {
   it("has no option that turns the token off", async () => {
     // `dev` used to do that; this fails if it comes back
     const server = await startServer({ open: false, dev: true } as ServeOptions);
-    const res = await fetch(`${new URL(server.url).origin}/api/memories`);
-    server.close();
-    expect(res.status).toBe(401);
+    try {
+      const res = await fetch(`${new URL(server.url).origin}/api/memories`);
+      expect(res.status).toBe(401);
+    } finally {
+      server.close();
+    }
   });
 
   it("links to the Vite dev server with the token", () => {
     const link = new URL(viteDevUrl(`${origin}?token=${token}`));
     expect(link.searchParams.get("token")).toBe(token);
-    expect(link.port).toBe(String(viteConfig.server?.port));
+    expect(link.origin).toBe("http://127.0.0.1:5173");
+
+    // Vite must listen on exactly that address, or fail; and only pass API calls to Elefante
+    expect(viteConfig.server).toEqual({
+      host: "127.0.0.1",
+      port: 5173,
+      strictPort: true,
+      cors: false,
+      proxy: { "/api": "http://127.0.0.1:3333" },
+    });
   });
 
   it.each([

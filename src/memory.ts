@@ -40,11 +40,15 @@ function serializeMemory(memory: Memory): string {
   return matter.stringify(body, frontmatterData);
 }
 
-function parseMemoryFile(content: string, filePath: string): Memory {
+/**
+ * The file's location decides its ID and type. Frontmatter can disagree after a hand edit,
+ * or be hostile, and trusting it would make update and delete act on another file.
+ */
+function parseMemoryFile(content: string, type: MemoryType, id: string): Memory {
   const { data, content: body } = matter(content);
   return {
-    id: data.id,
-    type: data.type,
+    id,
+    type,
     name: data.name,
     body: body.trim(),
     description: data.description ?? null,
@@ -106,7 +110,7 @@ export function readMemory(id: string): Memory | null {
     const path = memoryPath(type, id);
     if (vaultFileExists(path)) {
       const content = readVaultFile(path);
-      return parseMemoryFile(content, path);
+      return parseMemoryFile(content, type, id);
     }
   }
   return null;
@@ -148,12 +152,12 @@ export async function updateMemory(input: UpdateMemoryInput): Promise<Memory | n
 
   const newPath = memoryPath(existing.type, input.id);
 
-  // If type changed, delete old file
+  writeVaultFile(newPath, serializeMemory(existing));
+
+  // If type changed, delete the old file, but only once the new one is written
   if (oldType !== existing.type) {
     deleteVaultFile(oldPath);
   }
-
-  writeVaultFile(newPath, serializeMemory(existing));
 
   if (config.index.auto_rebuild) {
     await rebuildIndex();
@@ -201,10 +205,12 @@ export function listAllMemories(): Memory[] {
     }
 
     for (const file of files) {
+      const id = file.slice(0, -".md".length);
+      if (!isValidMemoryId(id)) continue; // readMemory couldn't open it
       const path = `memories/${type}/${file}`;
       try {
         const content = readVaultFile(path);
-        memories.push(parseMemoryFile(content, path));
+        memories.push(parseMemoryFile(content, type, id));
       } catch {
         // skip malformed files
       }

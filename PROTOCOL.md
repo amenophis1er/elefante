@@ -184,7 +184,9 @@ Memory files MUST be named as:
 
 Example: `mem_a1b2c3d4e5f6.md`
 
-The `id` in the filename MUST match the `id` in the frontmatter. The filename is the canonical identifier — if they conflict, the filename wins.
+The `id` in the filename MUST match the `id` in the frontmatter. The filename is the canonical identifier — if they conflict, the filename wins. In the same way, the folder decides the `type`: a file in `memories/user/` is a `user` memory whatever its frontmatter says.
+
+Implementations MUST NOT follow symbolic links inside the vault.
 
 **Rationale:** Using IDs as filenames (rather than slugified names) avoids rename conflicts, ensures uniqueness, and decouples the filename from mutable metadata. The name/title is stored in frontmatter and is editable without renaming the file.
 

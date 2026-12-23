@@ -1,6 +1,7 @@
-import { connect } from "node:net";
+import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
+import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createTempVault } from "../helpers/vault-harness.js";
 
@@ -51,6 +52,21 @@ describe("bad requests", () => {
 
       const { origin, search } = new URL(server.url);
       expect((await fetch(`${origin}/api/memories${search}`)).status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("answers 500 when a memory can't be turned into JSON, and keeps running", async () => {
+    // A YAML alias that points to its own list
+    const file = "---\nid: mem_loop\ntype: user\nname: Loop\ntags: &t [*t]\n---\nText\n";
+    writeFileSync(join(mockVaultDir.value, "memories", "user", "mem_loop.md"), file);
+
+    const server = await startServer({ open: false });
+    try {
+      const { origin, search } = new URL(server.url);
+      expect((await fetch(`${origin}/api/memories/mem_loop${search}`)).status).toBe(500);
+      expect((await fetch(`${origin}/api/status${search}`)).status).toBe(200);
     } finally {
       server.close();
     }

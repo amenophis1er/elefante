@@ -34,8 +34,9 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 function json(res: ServerResponse, data: unknown, status = 200): void {
+  const body = JSON.stringify(data); // before the headers, so a failure here can still become a 500
   res.writeHead(status, { "Content-Type": "application/json" });
-  res.end(JSON.stringify(data));
+  res.end(body);
 }
 
 function error(res: ServerResponse, message: string, status = 400): void {

@@ -14,6 +14,9 @@ import { discoverClaudeMemories, importClaudeMemories } from "./import-claude.js
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 
+// Matches server.port in vite.config.ts
+const VITE_DEV_URL = "http://localhost:5173/";
+
 const program = new Command();
 
 program
@@ -223,18 +226,13 @@ program
   .description("Start the web dashboard")
   .option("-p, --port <port>", "Port number (default: random)")
   .option("--no-open", "Don't open the browser")
-  .option("--dev", "Dev mode: disable token auth (for use behind Vite proxy)")
+  .option("--dev", "Print the dashboard link for the Vite dev server (used by npm run dev)")
   .action(async (opts) => {
     ensureInit();
     const port = opts.port ? parseInt(opts.port, 10) : undefined;
-    const { url } = await startServer({ port, open: opts.open, dev: opts.dev });
-    if (opts.dev) {
-      console.log(`\nElefante API (dev mode, no auth)`);
-      console.log(`http://127.0.0.1:${port ?? "?"}\n`);
-    } else {
-      console.log(`\nElefante dashboard`);
-      console.log(`${url}\n`);
-    }
+    const { url } = await startServer({ port, open: opts.open });
+    console.log(`\nElefante dashboard`);
+    console.log(`${opts.dev ? `${VITE_DEV_URL}${new URL(url).search}` : url}\n`);
     console.log(`Press Ctrl+C to stop.`);
   });
 

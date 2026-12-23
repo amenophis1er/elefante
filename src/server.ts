@@ -200,7 +200,6 @@ function serveStatic(res: ServerResponse, pathname: string): void {
 export interface ServeOptions {
   port?: number;
   open?: boolean;
-  dev?: boolean;
 }
 
 export async function startServer(options: ServeOptions = {}): Promise<{ url: string; close: () => void }> {
@@ -212,28 +211,16 @@ export async function startServer(options: ServeOptions = {}): Promise<{ url: st
     const pathname = url.pathname;
     const query = parseQuery(url);
 
-    // CORS for local dev (Vite proxy)
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    // Token auth for API routes (skipped in dev mode)
+    // Every API request needs the token, in development too. No CORS headers: the dashboard
+    // is always same-origin (in development, Vite serves it and proxies /api here).
     if (pathname.startsWith("/api/")) {
-      if (!options.dev) {
-        const authHeader = req.headers.authorization;
-        const queryToken = url.searchParams.get("token");
-        const providedToken = authHeader?.replace("Bearer ", "") ?? queryToken;
+      const authHeader = req.headers.authorization;
+      const queryToken = url.searchParams.get("token");
+      const providedToken = authHeader?.replace("Bearer ", "") ?? queryToken;
 
-        if (providedToken !== token) {
-          error(res, "Unauthorized", 401);
-          return;
-        }
+      if (providedToken !== token) {
+        error(res, "Unauthorized", 401);
+        return;
       }
 
       const route = matchRoute(req.method ?? "GET", pathname);

@@ -11,6 +11,9 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
+    // `elefante serve --dev` prints a link to this port, so don't fall back to another one
+    port: 5173,
+    strictPort: true,
     proxy: {
       "/api": "http://localhost:3333",
     },

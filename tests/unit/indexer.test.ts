@@ -15,7 +15,7 @@ vi.mock("../../src/auth.js", () => ({
 import { rebuildIndex, search, listMemories, invalidateCache, stem } from "../../src/indexer.js";
 import { createMemory } from "../../src/memory.js";
 
-let cleanup: () => void;
+let cleanup: () => Promise<void>;
 
 beforeEach(async () => {
   const vault = await createTempVault();
@@ -48,8 +48,8 @@ beforeEach(async () => {
   invalidateCache();
 });
 
-afterEach(() => {
-  cleanup?.();
+afterEach(async () => {
+  await cleanup?.();
 });
 
 describe("rebuildIndex", () => {
@@ -256,5 +256,33 @@ describe("search v2 improvements", () => {
     const results = await search("strict mode");
     expect(results.length).toBeGreaterThanOrEqual(1);
     expect(results.some((r) => r.memory.name === "TypeScript preferences")).toBe(true);
+  });
+});
+
+describe("words that are also built-in property names", () => {
+  // "constructor" and "__proto__" exist on every plain JavaScript object
+  const WORDS = ["constructor", "__proto__"];
+
+  it.each(WORDS)("can search for %s when no memory contains it", async (word) => {
+    // Fuzzy matching may still find similar words, with a low score
+    const best = async () => Math.max(0, ...(await search(word)).map((r) => r.score));
+
+    invalidateCache();
+    expect(await best()).toBeLessThan(1); // index read from disk
+    await rebuildIndex();
+    expect(await best()).toBeLessThan(1); // index just built
+  });
+
+  it.each(WORDS)("saves and finds memories containing %s", async (word) => {
+    const inText = await createMemory({ name: "Pattern", type: "user", body: `use the ${word} pattern` });
+    const inTag = await createMemory({ name: "Tagged", type: "user", body: "nothing special", tags: [word] });
+    const found = async () => (await search(word, undefined, 2)).map((r) => r.memory.id).sort();
+
+    expect(await found()).toEqual([inText.id, inTag.id].sort());
+    invalidateCache();
+    expect(await found()).toEqual([inText.id, inTag.id].sort());
+
+    const ordinary = await createMemory({ name: "Ordinary", type: "user", body: "zebra" });
+    expect((await search("zebra")).map((r) => r.memory.id)).toEqual([ordinary.id]);
   });
 });

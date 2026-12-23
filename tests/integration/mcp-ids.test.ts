@@ -39,8 +39,8 @@ describe("MCP tool memory IDs", () => {
   });
 
   afterEach(async () => {
-    await client.close();
     await cleanup();
+    await client.close();
   });
 
   it.each([

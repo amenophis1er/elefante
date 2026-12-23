@@ -37,8 +37,8 @@ describe("dashboard API access", () => {
   });
 
   afterEach(async () => {
-    close();
     await cleanup();
+    close();
   });
 
   it("rejects requests without the right token, and changes nothing", async () => {

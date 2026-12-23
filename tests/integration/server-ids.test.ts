@@ -33,8 +33,8 @@ describe("dashboard API memory IDs", () => {
 
   afterEach(async () => {
     // Reading a memory queues a commit; let it finish before deleting the vault
-    close();
     await cleanup();
+    close();
   });
 
   it.each(["notes", "mem_", "..%2F..%2Fnotes"])(

@@ -51,6 +51,8 @@ export async function createTempVault(): Promise<{ dir: string; cleanup: () => P
   execSync("git init", { cwd: dir, stdio: "pipe" });
   execSync('git config user.email "test@test.com"', { cwd: dir, stdio: "pipe" });
   execSync('git config user.name "Test"', { cwd: dir, stdio: "pipe" });
+  // Otherwise git can start a repack that keeps running after the command and races cleanup
+  execSync("git config maintenance.auto false", { cwd: dir, stdio: "pipe" });
 
   // Create vault directory structure
   const dirs = [

@@ -197,6 +197,9 @@ function serveStatic(res: ServerResponse, pathname: string): void {
   }
 }
 
+/** The port vite.config.ts proxies /api to. */
+export const DEV_API_PORT = 3333;
+
 /** The same dashboard link, through the Vite dev server (address set in vite.config.ts). */
 export function viteDevUrl(dashboardUrl: string): string {
   return `http://127.0.0.1:5173/${new URL(dashboardUrl).search}`;

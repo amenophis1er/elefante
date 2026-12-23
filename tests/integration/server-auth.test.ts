@@ -12,9 +12,10 @@ vi.mock("../../src/auth.js", () => ({
 }));
 
 import { createMemory, listAllMemories, readMemory } from "../../src/memory.js";
-import { startServer, viteDevUrl, type ServeOptions } from "../../src/server.js";
+import { DEV_API_PORT, startServer, viteDevUrl, type ServeOptions } from "../../src/server.js";
 import { flushBatch } from "../../src/vault.js";
 import viteConfig from "../../vite.config.js";
+import pkg from "../../package.json" with { type: "json" };
 
 const OTHER_SITE = { Origin: "https://example.com" };
 
@@ -99,8 +100,14 @@ describe("dashboard API access", () => {
       port: 5173,
       strictPort: true,
       cors: false,
-      proxy: { "/api": "http://127.0.0.1:3333" },
+      proxy: { "/api": `http://127.0.0.1:${DEV_API_PORT}` },
     });
+  });
+
+  it("npm run dev uses a fresh build, and stops both servers when one stops", () => {
+    // An old build could still have a dev mode without the token
+    expect(pkg.scripts.predev).toBe("npm run build");
+    expect(pkg.scripts.dev).toContain("concurrently --kill-others ");
   });
 
   it.each([

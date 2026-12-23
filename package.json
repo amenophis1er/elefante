@@ -22,7 +22,8 @@
   "scripts": {
     "build": "tsc",
     "build:dashboard": "vite build",
-    "dev": "concurrently --kill-others-on-fail -n api,vite -c blue,green \"node dist/cli.js serve --no-open --dev -p 3333\" \"vite\"",
+    "predev": "npm run build",
+    "dev": "concurrently --kill-others -n api,vite -c blue,green \"node dist/cli.js serve --dev\" \"vite\"",
     "dev:ts": "tsc --watch",
     "start": "node dist/cli.js",
     "mcp": "node dist/cli.js mcp",

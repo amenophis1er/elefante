@@ -6,7 +6,7 @@ import { createMemory, readMemory, deleteMemory, updateMemory } from "./memory.j
 import { search, listMemories, rebuildIndex, invalidateCache } from "./indexer.js";
 import * as vault from "./vault.js";
 import { startMcpServer } from "./mcp-server.js";
-import { startServer, viteDevUrl } from "./server.js";
+import { DEV_API_PORT, startServer, viteDevUrl } from "./server.js";
 import type { MemoryType } from "./types.js";
 import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
 import { discoverClaudeMemories, importClaudeMemories } from "./import-claude.js";
@@ -223,11 +223,15 @@ program
   .description("Start the web dashboard")
   .option("-p, --port <port>", "Port number (default: random)")
   .option("--no-open", "Don't open the browser")
-  .option("--dev", "Print the dashboard link for the Vite dev server (used by npm run dev)")
+  .option("--dev", `Serve the API for the Vite dev server, on port ${DEV_API_PORT} (used by npm run dev)`)
   .action(async (opts) => {
     ensureInit();
-    const port = opts.port ? parseInt(opts.port, 10) : undefined;
-    const { url } = await startServer({ port, open: opts.open });
+    if (opts.dev && opts.port) {
+      console.error(`--dev always uses port ${DEV_API_PORT}. Remove --port.`);
+      process.exit(1);
+    }
+    const port = opts.dev ? DEV_API_PORT : opts.port ? parseInt(opts.port, 10) : undefined;
+    const { url } = await startServer({ port, open: opts.open && !opts.dev });
     console.log(`\nElefante dashboard`);
     console.log(`${opts.dev ? viteDevUrl(url) : url}\n`);
     console.log(`Press Ctrl+C to stop.`);

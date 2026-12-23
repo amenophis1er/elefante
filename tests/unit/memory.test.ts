@@ -19,7 +19,7 @@ import {
   listAllMemories,
 } from "../../src/memory.js";
 
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SAMPLE_CREATE_INPUT } from "../helpers/fixtures.js";
 
@@ -131,6 +131,22 @@ describe("memory", () => {
       expect(await updateMemory({ id: "mem_link", body: "new" })).toBeNull();
       expect(await deleteMemory("mem_link")).toBe(false);
       expect(readFileSync(path("target.md"), "utf-8")).toBe(file("mem_link", "user", "Linked"));
+    });
+
+    it("still finds other memories when a type folder is not a folder", async () => {
+      const created = await createMemory({ ...SAMPLE_CREATE_INPUT, type: "project" });
+      rmSync(path("memories/user"), { recursive: true });
+      writeFileSync(path("memories/user"), "not a folder");
+      expect(readMemory(created.id)?.id).toBe(created.id);
+    });
+
+    it("treats an ID too long for a file name as unknown", () => {
+      expect(readMemory(`mem_${"a".repeat(300)}`)).toBeNull();
+    });
+
+    it("doesn't list a file whose name is not a valid ID", () => {
+      writeFileSync(path("memories/user/mem_.md"), file("mem_", "user", "Nameless"));
+      expect(listAllMemories()).toEqual([]);
     });
 
     it("keeps the memory when changing its type fails", async () => {

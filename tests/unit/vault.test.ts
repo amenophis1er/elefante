@@ -25,9 +25,9 @@ import {
 } from "../../src/vault.js";
 
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 describe("vault", () => {
   let cleanup: () => void;
@@ -126,6 +126,12 @@ describe("vault", () => {
       expect(existsSync(join(outside, "new.md"))).toBe(false);
     });
 
+    it("treats unreachable paths as missing", () => {
+      writeVaultFile("afile", "x");
+      expect(vaultFileExists("afile/x.md")).toBe(false);
+      expect(vaultFileExists(`${"a".repeat(300)}.md`)).toBe(false);
+    });
+
     it("ignores a linked config file", () => {
       writeFileSync(join(outside, "config.yaml"), "memory:\n  max_body_length: 1\n");
       const config = join(mockVaultDir.value, ".elefante", "config.yaml");
@@ -142,19 +148,23 @@ describe("vault", () => {
       expect(readVaultFile("a/b.md")).toBe("fine");
     });
 
-    it("init refuses to write through links in the cloned repo", async () => {
+    it.each([
+      ["a linked folder", "memories", "."],
+      ["a linked config file", ".elefante/config.yaml", "config.yaml"],
+    ])("init refuses to write through %s in the cloned repo", async (_name, link, to) => {
       const source = join(outside, "source");
       const target = join(outside, "target");
       mkdirSync(source);
       mkdirSync(target);
-      symlinkSync(target, join(source, "memories"));
+      mkdirSync(dirname(join(source, link)), { recursive: true });
+      symlinkSync(join(target, to), join(source, link));
       execSync(
         "git init -q && git add . && git -c user.name=t -c user.email=t@example.com commit -qm x",
         { cwd: source, stdio: "pipe" }
       );
       mockVaultDir.value = join(outside, "clone");
       await expect(init(source)).rejects.toThrow("Symlinks");
-      expect(existsSync(join(target, "user"))).toBe(false);
+      expect(readdirSync(target)).toEqual([]);
     });
   });
 

@@ -97,7 +97,11 @@ function hasSymlink(fullPath: string): boolean {
   let current = resolve(VAULT_DIR);
   for (const part of relative(current, fullPath).split(sep)) {
     current = join(current, part);
-    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch {
+      return false; // Missing or unreachable, so there is nothing further to follow
+    }
   }
   return false;
 }

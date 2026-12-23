@@ -205,10 +205,12 @@ export function listAllMemories(): Memory[] {
     }
 
     for (const file of files) {
+      const id = file.slice(0, -".md".length);
+      if (!isValidMemoryId(id)) continue; // readMemory couldn't open it
       const path = `memories/${type}/${file}`;
       try {
         const content = readVaultFile(path);
-        memories.push(parseMemoryFile(content, type, file.slice(0, -".md".length)));
+        memories.push(parseMemoryFile(content, type, id));
       } catch {
         // skip malformed files
       }

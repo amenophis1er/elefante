@@ -6,16 +6,13 @@ import { createMemory, readMemory, deleteMemory, updateMemory } from "./memory.j
 import { search, listMemories, rebuildIndex, invalidateCache } from "./indexer.js";
 import * as vault from "./vault.js";
 import { startMcpServer } from "./mcp-server.js";
-import { startServer } from "./server.js";
+import { startServer, viteDevUrl } from "./server.js";
 import type { MemoryType } from "./types.js";
 import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
 import { discoverClaudeMemories, importClaudeMemories } from "./import-claude.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
-
-// Matches server.port in vite.config.ts
-const VITE_DEV_URL = "http://localhost:5173/";
 
 const program = new Command();
 
@@ -232,7 +229,7 @@ program
     const port = opts.port ? parseInt(opts.port, 10) : undefined;
     const { url } = await startServer({ port, open: opts.open });
     console.log(`\nElefante dashboard`);
-    console.log(`${opts.dev ? `${VITE_DEV_URL}${new URL(url).search}` : url}\n`);
+    console.log(`${opts.dev ? viteDevUrl(url) : url}\n`);
     console.log(`Press Ctrl+C to stop.`);
   });
 

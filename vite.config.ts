@@ -14,6 +14,8 @@ export default defineConfig({
     // `elefante serve --dev` prints a link to this port, so don't fall back to another one
     port: 5173,
     strictPort: true,
+    // The dashboard is same-origin; no other local site needs these responses
+    cors: false,
     proxy: {
       "/api": "http://localhost:3333",
     },

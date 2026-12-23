@@ -12,8 +12,9 @@ vi.mock("../../src/auth.js", () => ({
 }));
 
 import { createMemory, listAllMemories, readMemory } from "../../src/memory.js";
-import { startServer } from "../../src/server.js";
+import { startServer, viteDevUrl, type ServeOptions } from "../../src/server.js";
 import { flushBatch } from "../../src/vault.js";
+import viteConfig from "../../vite.config.js";
 
 const OTHER_SITE = { Origin: "https://example.com" };
 
@@ -76,14 +77,33 @@ describe("dashboard API access", () => {
     expect((await fetch(`${origin}/api/memories`, { headers })).status).toBe(200);
   });
 
-  it("never allows another origin, even for requests with the token", async () => {
+  it("has no option that turns the token off", async () => {
+    // `dev` used to do that; this fails if it comes back
+    const server = await startServer({ open: false, dev: true } as ServeOptions);
+    const res = await fetch(`${new URL(server.url).origin}/api/memories`);
+    server.close();
+    expect(res.status).toBe(401);
+  });
+
+  it("links to the Vite dev server with the token", () => {
+    const link = new URL(viteDevUrl(`${origin}?token=${token}`));
+    expect(link.searchParams.get("token")).toBe(token);
+    expect(link.port).toBe(String(viteConfig.server?.port));
+  });
+
+  it.each([
+    "https://example.com",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+  ])("sends no CORS headers to %s, even with the token", async (other) => {
     const preflight = await fetch(`${origin}/api/memories`, {
       method: "OPTIONS",
-      headers: { ...OTHER_SITE, "Access-Control-Request-Method": "DELETE" },
+      headers: { Origin: other, "Access-Control-Request-Method": "DELETE" },
     });
-    const withToken = await fetch(`${origin}/api/memories?token=${token}`, { headers: OTHER_SITE });
+    const withToken = await fetch(`${origin}/api/memories?token=${token}`, { headers: { Origin: other } });
 
     expect(preflight.ok).toBe(false);
+    expect(withToken.status).toBe(200);
     for (const res of [preflight, withToken]) {
       expect(res.headers.get("access-control-allow-origin")).toBeNull();
     }

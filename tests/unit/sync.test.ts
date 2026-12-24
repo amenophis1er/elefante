@@ -221,6 +221,18 @@ describe("one device", () => {
     expect(git("status", "--porcelain", "memories/user/*.md")).toBe("");
   });
 
+  it("joins a remote that already has memories, when Git is added to a local vault", async () => {
+    await add("From A");
+    mockVaultDir.value = join(root, "local");
+    await init();
+    await add("Local");
+    git("init", "-q");
+    git("remote", "add", "origin", remote());
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expectInSync();
+    expect(names()).toEqual(["From A", "Local"]);
+  });
+
   describe("with batched commits", () => {
     const subjects = () => git("log", "--format=%s").split("\n");
     beforeEach(() => write(".elefante/config.yaml", "sync:\n  commit_strategy: batched\n  batch_window_ms: 60000\n"));

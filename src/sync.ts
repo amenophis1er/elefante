@@ -8,6 +8,7 @@ import {
   getGitStatus,
   git,
   gitPaths,
+  gitSucceeds,
   isRebasing,
   readVaultFile,
   usesGit,
@@ -84,7 +85,7 @@ async function undoCounterChanges(status: GitStatus): Promise<void> {
 /** Commits files edited by hand: they are part of the vault, and Git won't rebase around them. */
 async function commitManualEdits(status: GitStatus): Promise<void> {
   const added = status.untracked.filter(
-    (path) => /^(memories|profiles|\.elefante)\/.*\.(md|ya?ml)$/.test(path) && vaultFileExists(path)
+    (path) => /^(memories|profiles|\.elefante)\/(.*\.md|.*\.ya?ml|(.*\/)?\.gitkeep)$/.test(path) && vaultFileExists(path)
   );
   const files = [...status.changed, ...added];
   if (files.length > 0) await commit("edit: changes made outside Elefante", files);
@@ -195,7 +196,16 @@ async function pullNow(): Promise<SyncResult> {
     } catch (err) {
       return { status: "offline", message: messageOf(err) };
     }
-    if (!(await getGitStatus()).behind) {
+    status = await getGitStatus();
+    if (status.behind === null) {
+      // The remote was added by hand, so Git wasn't told that this branch belongs to one there
+      const upstream = `${remote}/${status.branch}`;
+      if (await gitSucceeds(["rev-parse", "--verify", "-q", `refs/remotes/${upstream}`])) {
+        await git(["branch", "-q", `--set-upstream-to=${upstream}`]);
+        status = await getGitStatus();
+      }
+    }
+    if (!status.behind) {
       return { status: "ok", message: "Already up to date" };
     }
 

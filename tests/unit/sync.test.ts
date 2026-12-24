@@ -184,6 +184,38 @@ describe("two devices", () => {
     expect(readMemory(id)).toBeNull();
   });
 
+  it("send what is left of a mixed set of staged changes", async () => {
+    on("A");
+    const { id } = await add("Edited");
+    const path = `memories/user/${id}.md`;
+    write("memories/user/mem_gone.md", "---\nname: Gone\n---\ntext\n");
+    git("add", "memories");
+    rmSync(file("memories/user/mem_gone.md"));
+    write(path, readFileSync(file(path), "utf-8").replace("text", "staged"));
+    git("add", path);
+    write(path, readFileSync(file(path), "utf-8").replace("staged", "final"));
+    git("mv", path, "memories/user/mem_lower.md");
+    git("mv", "memories/user/mem_lower.md", "memories/user/mem_LOWER.md"); // only the case differs
+    write("memories/user/mem_new.md", "---\nname: New\n---\ntext\n");
+
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expectInSync();
+    on("B");
+    await sync();
+    expect(names()).toEqual(["Edited", "New"]);
+    expect(readMemory("mem_LOWER")?.body).toBe("final");
+  });
+
+  it("send a memory whose file name only changed case", async () => {
+    on("A");
+    write("memories/user/mem_abc.md", "---\nname: Case\n---\ntext\n");
+    await sync();
+    git("mv", "memories/user/mem_abc.md", "memories/user/mem_ABC.md");
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expectInSync();
+    expect(git("ls-files", "memories/user/mem_*")).toBe("memories/user/mem_ABC.md\n");
+  });
+
   it("send files that were edited by hand", async () => {
     on("A");
     const { id } = await add("Edited", "before");

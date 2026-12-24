@@ -87,8 +87,12 @@ async function commitManualEdits(status: GitStatus): Promise<void> {
   const added = status.untracked.filter(
     (path) => /^(memories|profiles|\.elefante)\/(.*\.md|.*\.ya?ml|(.*\/)?\.gitkeep)$/.test(path) && vaultFileExists(path)
   );
-  const files = [...status.changed, ...added];
-  if (files.length > 0) await commit("edit: changes made outside Elefante", files);
+  if (status.changed.length + added.length === 0) return;
+  await git(["add", "-u"]);
+  // In parts, because the system limits how long a command can be
+  for (let i = 0; i < added.length; i += 1000) await git(["add", "--", ...added.slice(i, i + 1000)]);
+  if (await gitSucceeds(["diff", "--cached", "--quiet"])) return;
+  await git(["commit", "-q", "-m", "edit: changes made outside Elefante"]);
 }
 
 /** The versions in a conflict: 1 = common ancestor, 2 = the remote's, 3 = this device's. */

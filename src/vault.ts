@@ -201,10 +201,10 @@ export async function commit(message: string, files: string[]): Promise<void> {
     committed = new Set(await gitPaths(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...missing]).catch(() => []));
   }
   const toAdd = files.filter((f) => !missing.includes(f) || staged.has(f));
-  const known = files.filter((f) => toAdd.includes(f) || committed.has(f));
-  if (known.length === 0) return;
+  const known = files.filter((f) => !missing.includes(f) || committed.has(f));
 
   if (toAdd.length > 0) await git(["add", "-A", "--", ...toAdd]);
+  if (known.length === 0) return;
   try {
     await git(["commit", "-q", "-m", message, "--", ...known]);
   } catch (err) {

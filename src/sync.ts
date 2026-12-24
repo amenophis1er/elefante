@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.js";
 import { keepAccess } from "./local-state.js";
 import type { SyncResult } from "./types.js";
@@ -107,26 +110,42 @@ async function readStages(path: string): Promise<(string | null)[]> {
   );
 }
 
-/** Whether someone has started to resolve the conflict by editing the file. */
-function isEdited(path: string, stages: (string | null)[]): boolean {
-  if (!vaultFileExists(path)) return false;
-  const toLines = (text: string) => text.split(/\r?\n/); // Git may convert line endings
-  const lines = toLines(readVaultFile(path));
-  const [, remote, local] = stages;
-  if (remote === null || local === null) {
-    // Deleted on one side: there is nothing to mix, so Git leaves the other version as it was
-    return toLines((remote ?? local)!).join("\n") !== lines.join("\n");
+/** What Git writes to a conflicted file, apart from the labels on the markers. */
+async function mergedText(stages: (string | null)[]): Promise<string> {
+  const [base, remote, local] = stages;
+  // Deleted on one side: there is nothing to mix, so Git leaves the other version as it was
+  if (remote === null || local === null) return (remote ?? local)!;
+
+  const dir = mkdtempSync(join(tmpdir(), "elefante-merge-"));
+  try {
+    const paths = [remote, base ?? "", local].map((text, i) => {
+      const path = join(dir, String(i));
+      writeFileSync(path, text);
+      return path;
+    });
+    return await git(["merge-file", "-p", ...paths]).catch((err: { code?: unknown; stdout?: string }) => {
+      // The exit code is the number of conflicts, or 255 for a failure
+      if (typeof err.code === "number" && err.code < 128) return err.stdout ?? "";
+      throw err;
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  const isMarker = (line: string) => /^(<{7}|\|{7}|={7}|>{7})/.test(line);
-  const known = new Set(stages.flatMap((stage) => (stage === null ? [] : toLines(stage))));
-  return !lines.some(isMarker) || lines.some((line) => !isMarker(line) && !known.has(line));
+}
+
+/** Whether someone has started to resolve the conflict by hand. */
+async function isEdited(path: string, stages: (string | null)[]): Promise<boolean> {
+  if (!vaultFileExists(path)) return true;
+  const normalize = (text: string) => text.replace(/\r\n/g, "\n").replace(/^(<{7}|\|{7}|>{7}) .*$/gm, "$1");
+  return normalize(readVaultFile(path)) !== normalize(await mergedText(stages));
 }
 
 /**
  * Settles a conflict that isn't about what a memory says: the generated index, or versions
- * that differ only in access counters. Returns false when a person has to decide.
+ * that differ only in access counters. Returns false when a person has to decide, or when
+ * `mayBeEdited` and a person has already begun to.
  */
-async function resolveConflict(path: string): Promise<boolean> {
+async function resolveConflict(path: string, mayBeEdited: boolean): Promise<boolean> {
   if (GENERATED_FILES.includes(path)) {
     await git(["rm", "-q", "-f", "--", path]);
     return true;
@@ -134,7 +153,7 @@ async function resolveConflict(path: string): Promise<boolean> {
   if (!memoryId(path)) return false;
 
   const stages = await readStages(path);
-  if (isEdited(path, stages)) return false;
+  if (mayBeEdited && (await isEdited(path, stages))) return false;
   const [base, remote, local] = stages;
   const essence = (text: string | null) => (text === null ? "deleted" : (readContent(text)?.essence ?? text));
 
@@ -152,12 +171,15 @@ async function resolveConflict(path: string): Promise<boolean> {
   return true;
 }
 
-/** Carries a stopped rebase through to the end. Returns the files that need a person, if any. */
-async function finishRebase(): Promise<string[]> {
-  while (isRebasing()) {
+/**
+ * Carries a stopped rebase through to the end. Returns the files that need a person, if any.
+ * A rebase that was `leftOpen` may hold someone's work, but only where it stopped.
+ */
+async function finishRebase(leftOpen: boolean): Promise<string[]> {
+  for (let mayBeEdited = leftOpen; isRebasing(); mayBeEdited = false) {
     const conflicts: string[] = [];
     for (const path of (await getGitStatus()).conflicts) {
-      if (!(await resolveConflict(path))) conflicts.push(path);
+      if (!(await resolveConflict(path, mayBeEdited))) conflicts.push(path);
     }
     if (conflicts.length > 0) return conflicts;
 
@@ -198,7 +220,7 @@ async function pullNow(): Promise<SyncResult> {
     if (isRebasing()) {
       // v0.1 could leave the vault like this, and then kept committing on top of it
       await undoCounterChanges(status);
-      const conflicts = await finishRebase();
+      const conflicts = await finishRebase(true);
       if (conflicts.length > 0) {
         return {
           status: "conflict",
@@ -245,7 +267,7 @@ async function pullNow(): Promise<SyncResult> {
       if (!isRebasing()) return { status: "error", message: messageOf(err) };
       let conflicts: string[];
       try {
-        conflicts = await finishRebase();
+        conflicts = await finishRebase(false);
       } catch (finishErr) {
         await git(["rebase", "--abort"]);
         return { status: "error", message: messageOf(finishErr) };

@@ -473,7 +473,13 @@ describe("vaults from v0.1", () => {
     expect(names()).toEqual(["Next", "Old", "Waiting"]);
   });
 
-  it("leave a conflict alone once someone has started to edit it", async () => {
+  it.each([
+    ["merge", (text: string) => `${text}typed by hand\n`],
+    ["merge", (text: string) => text.replace(/^access_count: 3\n/m, "")],
+    ["diff3", (text: string) => text.replace(/^=======\n/m, "")],
+    ["zdiff3", () => null],
+  ])("leave a conflict alone once someone has started to edit it (%s, %#)", async (style, edit) => {
+    writeFileSync(join(root, "gitconfig"), `${readFileSync(join(root, "gitconfig"), "utf-8")}[merge]\n\tconflictStyle = ${style}\n`);
     on("A");
     write("memories/user/mem_old.md", old("Old", 2));
     commitAll("batch: ");
@@ -483,10 +489,14 @@ describe("vaults from v0.1", () => {
     commitAll("update");
     expect(() => git("pull", "--rebase")).toThrow();
     const conflicted = readFileSync(file("memories/user/mem_old.md"), "utf-8");
-    write("memories/user/mem_old.md", `${conflicted}typed by hand\n`);
+    const edited = edit(conflicted);
+    expect(edited).not.toBe(conflicted);
+    if (edited === null) rmSync(file("memories/user/mem_old.md"));
+    else write("memories/user/mem_old.md", edited);
 
     expect(await sync()).toMatchObject({ status: "conflict", message: expect.stringContaining("mem_old.md") });
-    expect(readFileSync(file("memories/user/mem_old.md"), "utf-8")).toContain("typed by hand");
+    expect(existsSync(file("memories/user/mem_old.md"))).toBe(edited !== null);
+    if (edited !== null) expect(readFileSync(file("memories/user/mem_old.md"), "utf-8")).toBe(edited);
 
     write("memories/user/mem_old.md", conflicted);
     expect(await sync()).toMatchObject({ status: "ok" });

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Memory, MemoryMeta, MemoryType, SearchResult } from "./types.js";
-import { readAccess, transaction, withIndex } from "./local-state.js";
+import { readAccess, snapshot, transaction, withIndex } from "./local-state.js";
 import { listMemoryFiles, memoryToMeta, parseMemoryFile, readMemory, touchMemory } from "./memory.js";
 import { readVaultFile } from "./vault.js";
 
@@ -162,12 +162,12 @@ function extractTerms(memory: Memory): Record<string, Iterable<string>> {
 }
 
 /** Brings the index in line with the Markdown files, however they were changed. */
-function refresh(db: DatabaseSync): void {
+function refresh(db: DatabaseSync, everything = false): void {
   const files = listMemoryFiles();
   const rows = db.prepare("SELECT path, stamp FROM memories").all() as { path: string; stamp: string }[];
   const indexed = new Map(rows.map((r) => [r.path, r.stamp]));
 
-  const outdated = files.filter((f) => indexed.get(f.path) !== f.stamp);
+  const outdated = files.filter((f) => everything || indexed.get(f.path) !== f.stamp);
   const present = new Set(files.map((f) => f.path));
   const gone = [...indexed.keys()].filter((path) => !present.has(path));
   if (outdated.length === 0 && gone.length === 0) return;
@@ -203,10 +203,7 @@ function refresh(db: DatabaseSync): void {
 
 /** Builds the index again from the Markdown files. Only needed if it is ever wrong. */
 export async function rebuildIndex(): Promise<void> {
-  withIndex((db) => {
-    transaction(db, () => db.exec("DELETE FROM postings; DELETE FROM memories;"));
-    refresh(db);
-  });
+  withIndex((db) => refresh(db, true));
 }
 
 function loadMetas(db: DatabaseSync): Map<number, MemoryMeta> {
@@ -236,34 +233,36 @@ export async function search(
 
   const { scores, metaMap } = withIndex((db) => {
     refresh(db);
-    const metas = loadMetas(db);
-    const find = db.prepare("SELECT doc, field FROM postings WHERE term = ?");
-    const matches = (term: string) =>
-      (find.all(term) as { doc: number; field: string }[]).filter((m) => metas.has(m.doc));
+    return snapshot(db, () => {
+      const metas = loadMetas(db);
+      const find = db.prepare("SELECT doc, field FROM postings WHERE term = ?");
+      const matches = (term: string) =>
+        (find.all(term) as { doc: number; field: string }[]).filter((m) => metas.has(m.doc));
 
-    const scores = new Map<string, number>();
-    const addScore = (doc: number, points: number) => {
-      const { id } = metas.get(doc)!;
-      scores.set(id, (scores.get(id) ?? 0) + points);
-    };
+      const scores = new Map<string, number>();
+      const addScore = (doc: number, points: number) => {
+        const { id } = metas.get(doc)!;
+        scores.set(id, (scores.get(id) ?? 0) + points);
+      };
 
-    // Field-weighted keyword scoring with BM25 IDF
-    for (const term of queryExpanded) {
-      const found = matches(term).filter((m) => m.field !== TRIGRAM_FIELD);
-      const termIdf = idf(new Set(found.map((m) => m.doc)).size, metas.size);
-      for (const { doc, field } of found) {
-        addScore(doc, termIdf * FIELD_WEIGHTS[field as keyof typeof FIELD_WEIGHTS]);
+      // Field-weighted keyword scoring with BM25 IDF
+      for (const term of queryExpanded) {
+        const found = matches(term).filter((m) => m.field !== TRIGRAM_FIELD);
+        const termIdf = idf(new Set(found.map((m) => m.doc)).size, metas.size);
+        for (const { doc, field } of found) {
+          addScore(doc, termIdf * FIELD_WEIGHTS[field as keyof typeof FIELD_WEIGHTS]);
+        }
       }
-    }
 
-    // Trigram scoring (low weight, helps with fuzzy/prefix matching)
-    for (const trigram of queryTrigrams) {
-      for (const { doc, field } of matches(trigram)) {
-        if (field === TRIGRAM_FIELD) addScore(doc, 0.3);
+      // Trigram scoring (low weight, helps with fuzzy/prefix matching)
+      for (const trigram of queryTrigrams) {
+        for (const { doc, field } of matches(trigram)) {
+          if (field === TRIGRAM_FIELD) addScore(doc, 0.3);
+        }
       }
-    }
 
-    return { scores, metaMap: new Map([...metas.values()].map((m) => [m.id, m])) };
+      return { scores, metaMap: new Map([...metas.values()].map((m) => [m.id, m])) };
+    });
   });
 
   // Exact title match bonus

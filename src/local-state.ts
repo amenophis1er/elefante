@@ -130,8 +130,13 @@ function useWal(db: DatabaseSync): void {
   }
 }
 
-export function transaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
+/** For reads made of several queries, so another process can't change the data in between. */
+export function snapshot<T>(db: DatabaseSync, fn: () => T): T {
+  return transaction(db, fn, "DEFERRED");
+}
+
+export function transaction<T>(db: DatabaseSync, fn: () => T, mode = "IMMEDIATE"): T {
+  db.exec(`BEGIN ${mode}`);
   try {
     const result = fn();
     db.exec("COMMIT");

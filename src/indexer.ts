@@ -188,6 +188,7 @@ function refresh(db: DatabaseSync, everything = false): void {
   const addPosting = db.prepare("INSERT OR IGNORE INTO postings (term, field, doc) VALUES (?, ?, ?)");
 
   transaction(db, () => {
+    if (everything) db.exec("DELETE FROM postings; DELETE FROM memories;");
     for (const path of [...gone, ...entries.map((e) => e.path)]) {
       deletePostings.run(path);
       deleteMemory.run(path);

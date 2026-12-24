@@ -206,6 +206,40 @@ describe("two devices", () => {
     expect(readMemory("mem_LOWER")?.body).toBe("final");
   });
 
+  it.each([
+    ["git stash pop", "conflicts in memories/user/"],
+    ["git cherry-pick", "cherry-pick"],
+    ["git revert", "revert"],
+  ])("never send the conflict markers that %s left", async (command, problem) => {
+    on("A");
+    const { id } = await add("Shared", "original");
+    const path = `memories/user/${id}.md`;
+    const edit = (from: string, to: string) => write(path, readFileSync(file(path), "utf-8").replace(from, to));
+    edit("original", "stashed");
+    if (command === "git stash pop") {
+      git("stash");
+      edit("original", "newer");
+      await sync();
+      expect(() => git("stash", "pop")).toThrow();
+    } else {
+      if (command === "git cherry-pick") git("checkout", "-q", "-b", "other");
+      git("commit", "-qam", "stashed");
+      const commit = git("rev-parse", "HEAD").trim();
+      if (command === "git cherry-pick") git("checkout", "-q", "main");
+      edit(command === "git revert" ? "stashed" : "original", "newer");
+      await sync();
+      expect(() => git(command.slice(4), ...(command === "git revert" ? ["--no-edit"] : []), commit)).toThrow();
+    }
+    write("memories/user/mem_new.md", "---\nname: New\n---\ntext\n");
+
+    expect(await sync()).toMatchObject({ status: "error", message: expect.stringContaining(problem) });
+    await expect(add("Lost?")).rejects.toThrow(problem);
+    expect((await getStatus()).problem).toContain(problem);
+    on("B");
+    await sync();
+    expect(readMemory(id)?.body).toBe("newer");
+  });
+
   it("send a memory whose file name only changed case", async () => {
     on("A");
     write("memories/user/mem_abc.md", "---\nname: Case\n---\ntext\n");

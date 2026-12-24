@@ -264,7 +264,13 @@ export function isRebasing(): boolean {
 export function findGitProblem(status: GitStatus): string | null {
   if (isRebasing()) return "a Git rebase was left unfinished";
   if (gitDirHas("MERGE_HEAD")) return "a Git merge was left unfinished";
+  if (gitDirHas("CHERRY_PICK_HEAD")) return "a Git cherry-pick was left unfinished";
+  if (gitDirHas("REVERT_HEAD")) return "a Git revert was left unfinished";
   if (status.branch === null) return "no Git branch is checked out";
+  // For example after `git stash pop`. Committing would send the conflict markers.
+  if (status.conflicts.length > 0) {
+    return `there are unresolved conflicts in ${status.conflicts.join(", ")}. Edit these files, then run \`git add\` on them`;
+  }
   return null;
 }
 

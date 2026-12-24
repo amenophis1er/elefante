@@ -3,7 +3,9 @@
 import { createRequire } from "node:module";
 import { Command } from "commander";
 import { createMemory, readMemory, deleteMemory, updateMemory } from "./memory.js";
-import { search, listMemories, rebuildIndex, invalidateCache } from "./indexer.js";
+import { search, listMemories, rebuildIndex } from "./indexer.js";
+import { listChanges } from "./local-state.js";
+import { flushBatch, sync } from "./sync.js";
 import * as vault from "./vault.js";
 import { startMcpServer } from "./mcp-server.js";
 import { DEV_API_PORT, startServer, viteDevUrl } from "./server.js";
@@ -23,13 +25,13 @@ program
 
 program
   .command("init")
-  .description("Initialize vault (clone repo to ~/.elefante/vault/)")
-  .argument("<repo-url>", "Git repository URL")
-  .action(async (repoUrl: string) => {
+  .description("Create a vault in ~/.elefante/vault/")
+  .argument("[repo-url]", "Private Git repository to sync with (optional)")
+  .action(async (repoUrl?: string) => {
     try {
       await vault.init(repoUrl);
       console.log(`Vault initialized at ~/.elefante/vault/`);
-      console.log(`Repository: ${repoUrl}`);
+      console.log(repoUrl ? `Repository: ${repoUrl}` : "It stays on this computer. No Git repository is needed.");
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : err}`);
       process.exit(1);
@@ -42,12 +44,17 @@ program
   .action(async () => {
     const status = await vault.getStatus();
     if (!status.initialized) {
-      console.log("Vault not initialized. Run `elefante init <repo-url>`.");
+      console.log("Vault not initialized. Run `elefante init`.");
       return;
     }
     console.log(`Vault:     ~/.elefante/vault/`);
-    console.log(`Status:    ${status.clean ? "clean" : "dirty"}`);
-    console.log(`Commit:    ${status.commit?.substring(0, 8) ?? "none"}`);
+    if (status.sync === "git") {
+      console.log(`Status:    ${status.clean ? "clean" : "dirty"}`);
+      console.log(`Commit:    ${status.commit?.substring(0, 8) ?? "none"}`);
+    } else {
+      console.log(`Sync:      none, this computer only`);
+    }
+    if (status.problem) console.log(`Problem:   ${status.problem}. Run \`elefante sync\` to repair it or see what to do.`);
     console.log(`Memories:  ${status.memoriesCount}`);
   });
 
@@ -180,18 +187,12 @@ program
   .description("Pull remote changes, push local changes")
   .action(async () => {
     ensureInit();
-    const result = await vault.pull();
+    const result = await sync();
     if (result.status !== "ok") {
       console.error(`Sync failed: ${result.message}`);
       process.exit(1);
     }
-    invalidateCache();
-    try {
-      await vault.push();
-      console.log("Synced.");
-    } catch {
-      console.log("Pulled latest. Nothing to push.");
-    }
+    console.log(`Synced. ${result.message}.`);
   });
 
 program
@@ -210,12 +211,26 @@ program
 
 program
   .command("reindex")
-  .description("Rebuild index files")
+  .description("Rebuild the local search index from the Markdown files")
   .action(async () => {
     ensureInit();
-    invalidateCache();
     await rebuildIndex();
     console.log("Index rebuilt.");
+  });
+
+program
+  .command("log")
+  .description("Show the changes saved on this computer, including deleted memories")
+  .argument("[id]", "Only this memory")
+  .option("-l, --limit <n>", "Show only the last n changes")
+  .option("--json", "One JSON object per line, with the full text (use it as a backup)")
+  .action((id: string | undefined, opts) => {
+    ensureInit();
+    const changes = listChanges({ id, limit: opts.limit ? parseLimit(opts.limit, 20) : undefined });
+    if (!opts.json && changes.length === 0) console.log("No changes recorded.");
+    for (const c of changes) {
+      console.log(opts.json ? JSON.stringify(c) : `  ${c.at}  ${c.action.padEnd(6)}  ${c.name ?? "(no name)"} (${c.id})`);
+    }
   });
 
 program
@@ -256,7 +271,7 @@ program
 
 function ensureInit(): void {
   if (!vault.isInitialized()) {
-    console.error("Vault not initialized. Run `elefante init <repo-url>` first.");
+    console.error("Vault not initialized. Run `elefante init` first.");
     process.exit(1);
   }
 }
@@ -281,4 +296,5 @@ function parseLimit(value: string, fallback: number): number {
   return n;
 }
 
-program.parse();
+await program.parseAsync();
+await flushBatch(); // a batched save would otherwise wait for a timer that never fires

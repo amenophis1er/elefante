@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { userInfo } from "node:os";
 import { createMemory, readMemory, updateMemory, deleteMemory, touchMemory } from "./memory.js";
-import { search, listMemories, invalidateCache } from "./indexer.js";
+import { search, listMemories } from "./indexer.js";
+import { flushBatch, sync } from "./sync.js";
 import * as vault from "./vault.js";
 import { createMemorySchema, isValidMemoryId, updateMemorySchema } from "./types.js";
 import type { MemoryType } from "./types.js";
@@ -96,7 +97,7 @@ const apiRoutes: Record<string, RouteHandler> = {
   "GET /api/memories/:id": async (_req, res, { id }) => {
     const memory = readMemory(id!);
     if (!memory) return error(res, "Memory not found", 404);
-    touchMemory(id!).catch(() => {});
+    touchMemory(id!);
     json(res, memory);
   },
 
@@ -144,14 +145,8 @@ const apiRoutes: Record<string, RouteHandler> = {
   },
 
   "POST /api/sync": async (_req, res) => {
-    const result = await vault.pull();
+    const result = await sync();
     if (result.status !== "ok") return error(res, result.message, 500);
-    invalidateCache();
-    try {
-      await vault.push();
-    } catch {
-      // Nothing to push
-    }
     json(res, { synced: true });
   },
 };
@@ -317,7 +312,7 @@ export async function startServer(options: ServeOptions = {}): Promise<{ url: st
       resolve({
         url,
         close: () => {
-          vault.flushBatch().catch(() => {}).finally(() => server.close());
+          flushBatch().catch(() => {}).finally(() => server.close());
         },
       });
     });

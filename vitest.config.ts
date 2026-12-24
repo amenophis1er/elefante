@@ -3,6 +3,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
+    setupFiles: ["tests/helpers/setup.ts"],
+    testTimeout: 20_000, // many tests run a lot of real Git commands
     globals: false,
     passWithNoTests: true,
     environment: "node",

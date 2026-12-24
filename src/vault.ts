@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -10,7 +11,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
-import type { SyncResult, VaultConfig } from "./types.js";
+import type { VaultConfig } from "./types.js";
 import { DEFAULT_VAULT_CONFIG } from "./types.js";
 import { VAULT_DIR } from "./auth.js";
 
@@ -18,30 +19,74 @@ const exec = promisify(execFile);
 
 const CONFIG_FILE = ".elefante/config.yaml";
 
-function git(args: string[], cwd?: string) {
-  return exec("git", args, { cwd: cwd ?? VAULT_DIR });
+const GIT_OPTIONS = [
+  "--literal-pathspecs", // a memory ID may contain * or [
+  "-c", "core.editor=true", // never wait for an editor
+  "-c", "merge.renames=false", // similar memories are not the same memory
+];
+
+export async function git(args: string[]): Promise<string> {
+  const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
+    cwd: VAULT_DIR,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return stdout;
 }
 
-export function isInitialized(): boolean {
+/** For commands that answer yes or no with their exit code. */
+export async function gitSucceeds(args: string[]): Promise<boolean> {
+  return git(args).then(() => true, () => false);
+}
+
+/** For commands that print file names. Pass -z, so unusual names are not quoted. */
+export async function gitPaths(args: string[]): Promise<string[]> {
+  return (await git(args)).split("\0").filter(Boolean);
+}
+
+/** Whether the vault syncs with Git. Without it, a vault is just a folder of files. */
+export function usesGit(): boolean {
   return existsSync(join(VAULT_DIR, ".git"));
 }
 
-export async function init(repoUrl: string): Promise<void> {
+export function isInitialized(): boolean {
+  return usesGit() || existsSync(join(VAULT_DIR, CONFIG_FILE));
+}
+
+/** Creates a vault on this computer only, or clones `repoUrl` to sync with it. */
+export async function init(repoUrl?: string): Promise<void> {
   if (isInitialized()) {
     throw new Error(`Vault already initialized at ${VAULT_DIR}`);
   }
 
+  if (!repoUrl) {
+    if (existsSync(VAULT_DIR) && readdirSync(VAULT_DIR).length > 0) {
+      throw new Error(`${VAULT_DIR} already contains files that are not an Elefante vault`);
+    }
+    mkdirSync(VAULT_DIR, { recursive: true, mode: 0o700 });
+    createStructure();
+    return;
+  }
+
   mkdirSync(dirname(VAULT_DIR), { recursive: true });
   await exec("git", ["clone", "--", repoUrl, VAULT_DIR]);
+  createStructure();
 
-  // Ensure vault structure exists
+  await git(["add", "."]);
+  await git(["diff", "--cached", "--quiet"]).catch(async () => {
+    await git(["commit", "-m", "Initialize elefante vault"]);
+    await git(["push"]).catch(() => {
+      // Push may fail if remote is empty, that's ok
+    });
+  });
+}
+
+function createStructure(): void {
   const dirs = [
     "memories/user",
     "memories/feedback",
     "memories/project",
     "memories/reference",
     "profiles",
-    "index",
     ".elefante",
   ];
   // .gitkeep files create the directories and keep them tracked while empty
@@ -55,14 +100,6 @@ export async function init(repoUrl: string): Promise<void> {
   if (!vaultFileExists(CONFIG_FILE)) {
     writeVaultFile(CONFIG_FILE, YAML.stringify(DEFAULT_VAULT_CONFIG));
   }
-
-  await git(["add", "."]);
-  await git(["diff", "--cached", "--quiet"]).catch(async () => {
-    await git(["commit", "-m", "Initialize elefante vault"]);
-    await git(["push"]).catch(() => {
-      // Push may fail if remote is empty, that's ok
-    });
-  });
 }
 
 export function getConfig(): VaultConfig {
@@ -74,7 +111,6 @@ export function getConfig(): VaultConfig {
   return {
     ...DEFAULT_VAULT_CONFIG,
     ...parsed,
-    index: { ...DEFAULT_VAULT_CONFIG.index, ...parsed.index },
     memory: { ...DEFAULT_VAULT_CONFIG.memory, ...parsed.memory },
     sync: { ...DEFAULT_VAULT_CONFIG.sync, ...parsed.sync },
   };
@@ -138,174 +174,80 @@ export function vaultFileExists(relativePath: string): boolean {
 }
 
 export async function commit(message: string, files: string[]): Promise<void> {
-  await git(["add", "--", ...files]);
-  await git(["commit", "-m", message]);
-}
+  if (!usesGit()) return;
+  // Git refuses paths it has never seen, such as a memory added and deleted in one batch
+  const missing = files.filter((f) => !vaultFileExists(f));
+  const deleted = new Set(missing.length > 0 ? await gitPaths(["ls-files", "-z", "--", ...missing]) : []);
+  const known = files.filter((f) => !missing.includes(f) || deleted.has(f));
+  if (known.length === 0) return;
 
-export async function push(): Promise<void> {
-  await git(["push"]);
-}
-
-
-export async function pull(): Promise<SyncResult> {
+  await git(["add", "-A", "--", ...known]);
   try {
-    await git(["pull", "--rebase"]);
-    return { status: "ok", message: "Pulled latest changes" };
-  } catch (err: unknown) {
-    const stderr = (err as { stderr?: string }).stderr ?? "";
-    const message = stderr || (err instanceof Error ? err.message : String(err));
-    if (message.includes("CONFLICT")) {
-      return { status: "conflict", message };
-    }
-    return { status: "error", message };
+    await git(["commit", "-q", "-m", message, "--", ...known]);
+  } catch (err) {
+    // Fine if there was nothing left to commit: another process may have done it already
+    if (!(await gitSucceeds(["diff", "HEAD", "--quiet", "--", ...known]))) throw err;
   }
 }
 
-export async function fetch(): Promise<void> {
-  await git(["fetch", "origin"]);
+export interface GitStatus {
+  /** null when no branch is checked out. */
+  branch: string | null;
+  hasCommits: boolean;
+  /** Commits to send and to bring in, or null when the branch isn't on the remote yet. */
+  ahead: number | null;
+  behind: number | null;
+  changed: string[];
+  conflicts: string[];
+  untracked: string[];
 }
 
-export async function isBehind(): Promise<boolean> {
+export async function getGitStatus(): Promise<GitStatus> {
+  const status: GitStatus = {
+    branch: null, hasCommits: true, ahead: null, behind: null, changed: [], conflicts: [], untracked: [],
+  };
+  const lines = await gitPaths(["status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "-z"]);
+  for (const line of lines) {
+    const fields = line.split(" ");
+    if (line.startsWith("# branch.head ")) status.branch = line === "# branch.head (detached)" ? null : fields[2];
+    else if (line === "# branch.oid (initial)") status.hasCommits = false;
+    else if (line.startsWith("# branch.ab ")) {
+      status.ahead = Number(fields[2]);
+      status.behind = -Number(fields[3]);
+    }
+    // The path comes last and may contain spaces
+    else if (fields[0] === "1") status.changed.push(fields.slice(8).join(" "));
+    else if (fields[0] === "u") status.conflicts.push(fields.slice(10).join(" "));
+    else if (fields[0] === "?") status.untracked.push(line.slice(2));
+  }
+  return status;
+}
+
+function gitDirHas(name: string): boolean {
+  let dir = join(VAULT_DIR, ".git");
   try {
-    const { stdout } = await git(["rev-list", "--count", "HEAD..@{u}"]);
-    return parseInt(stdout.trim(), 10) > 0;
+    dir = resolve(VAULT_DIR, readFileSync(dir, "utf-8").replace(/^gitdir: /, "").trim()); // a worktree
   } catch {
-    return false;
+    // A folder, as usual
   }
+  return existsSync(join(dir, name));
 }
 
-export async function isAhead(): Promise<boolean> {
-  try {
-    const { stdout } = await git(["rev-list", "--count", "@{u}..HEAD"]);
-    return parseInt(stdout.trim(), 10) > 0;
-  } catch {
-    return false;
-  }
+export function isRebasing(): boolean {
+  return gitDirHas("rebase-merge") || gitDirHas("rebase-apply");
 }
 
-// Simple mutex to prevent syncOnce and write operations from interleaving
-let syncLock: Promise<void> | null = null;
-
-async function withSyncLock<T>(fn: () => Promise<T>): Promise<T> {
-  while (syncLock) {
-    await syncLock;
-  }
-  let resolve: () => void;
-  syncLock = new Promise((r) => { resolve = r; });
-  try {
-    return await fn();
-  } finally {
-    syncLock = null;
-    resolve!();
-  }
-}
-
-export async function pullBeforeWrite(): Promise<void> {
-  await withSyncLock(async () => {
-    const result = await pull();
-    if (result.status === "conflict") {
-      throw new Error(`Sync conflict — cannot write: ${result.message}`);
-    }
-    // "error" status (no remote, network down) is non-blocking
-  });
-}
-
-export async function syncOnce(onPulled?: () => void): Promise<void> {
-  await withSyncLock(async () => {
-    try {
-      await fetch();
-    } catch {
-      return; // Network error — try again next tick
-    }
-
-    if (await isBehind()) {
-      const result = await pull();
-      if (result.status === "ok") {
-        onPulled?.();
-      }
-    }
-
-    if (await isAhead()) {
-      try {
-        await push();
-      } catch {
-        // Push failed — will retry next tick
-      }
-    }
-  });
-}
-
-// --- Batched commit system ---
-
-const pendingFiles: Set<string> = new Set();
-const pendingMessages: string[] = [];
-let batchTimer: ReturnType<typeof setTimeout> | null = null;
-
-function scheduleBatch(): void {
-  if (batchTimer) return;
-  const config = getConfig();
-  const windowMs = Math.max(config.sync.batch_window_ms ?? 5000, 1000);
-  batchTimer = setTimeout(() => {
-    batchTimer = null;
-    flushBatch().catch(() => {});
-  }, windowMs);
-  batchTimer.unref();
-}
-
-export async function flushBatch(): Promise<void> {
-  if (batchTimer) {
-    clearTimeout(batchTimer);
-    batchTimer = null;
-  }
-  if (pendingFiles.size === 0) return;
-
-  const files = [...pendingFiles];
-  const messages = [...pendingMessages];
-  // Don't clear yet — re-add on failure
-
-  await withSyncLock(async () => {
-    try {
-      await commit(messages.length === 1 ? messages[0] : `batch: ${messages.join("; ")}`, files);
-    } catch {
-      // Commit failed — re-add files so next flush retries
-      for (const f of files) pendingFiles.add(f);
-      return;
-    }
-    // Commit succeeded — safe to clear
-    pendingFiles.clear();
-    pendingMessages.length = 0;
-    try {
-      await push();
-    } catch {
-      // Push failed — background sync loop will retry
-    }
-  });
-}
-
-export function addToBatch(files: string[]): void {
-  for (const f of files) pendingFiles.add(f);
-  scheduleBatch();
-}
-
-export async function commitOrBatch(message: string, files: string[]): Promise<void> {
-  const config = getConfig();
-  if (config.sync.commit_strategy === "batched") {
-    addToBatch(files);
-    pendingMessages.push(message);
-  } else {
-    await commit(message, files);
-    try {
-      await push();
-    } catch {
-      // Push failed — background sync loop will retry
-    }
-  }
+/** Why commits would not reach the vault's branch, or null when all is well. */
+export function findGitProblem(status: GitStatus): string | null {
+  if (isRebasing()) return "a Git rebase was left unfinished";
+  if (gitDirHas("MERGE_HEAD")) return "a Git merge was left unfinished";
+  if (status.branch === null) return "no Git branch is checked out";
+  return null;
 }
 
 export async function getHeadCommit(): Promise<string | null> {
   try {
-    const { stdout } = await git(["rev-parse", "HEAD"]);
-    return stdout.trim();
+    return (await git(["rev-parse", "HEAD"])).trim();
   } catch {
     return null;
   }
@@ -316,20 +258,17 @@ export async function getStatus(): Promise<{
   clean: boolean;
   commit: string | null;
   memoriesCount: number;
+  sync: "git" | "none";
+  problem: string | null;
 }> {
   if (!isInitialized()) {
-    return { initialized: false, clean: true, commit: null, memoriesCount: 0 };
+    return { initialized: false, clean: true, commit: null, memoriesCount: 0, sync: "none", problem: null };
   }
 
-  const commitHash = await getHeadCommit();
-
-  let clean = true;
-  try {
-    await git(["diff", "--quiet"]);
-    await git(["diff", "--cached", "--quiet"]);
-  } catch {
-    clean = false;
-  }
+  const status = usesGit() ? await getGitStatus() : null;
+  const commitHash = status && (await getHeadCommit());
+  const problem = status && findGitProblem(status);
+  const clean = !status || status.changed.length + status.conflicts.length === 0;
 
   let memoriesCount = 0;
   try {
@@ -345,5 +284,5 @@ export async function getStatus(): Promise<{
     // empty
   }
 
-  return { initialized: true, clean, commit: commitHash, memoriesCount };
+  return { initialized: true, clean, commit: commitHash, memoriesCount, sync: status ? "git" : "none", problem };
 }

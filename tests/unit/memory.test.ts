@@ -19,7 +19,8 @@ import {
   listAllMemories,
 } from "../../src/memory.js";
 
-import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeLocalState, listChanges, stateDir } from "../../src/local-state.js";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SAMPLE_CREATE_INPUT } from "../helpers/fixtures.js";
 
@@ -120,7 +121,7 @@ describe("memory", () => {
         expect(readMemory(created.id)).toMatchObject({ name: SAMPLE_CREATE_INPUT.name, body });
 
         await updateMemory({ id: created.id, name: "Renamed" });
-        await touchMemory(created.id);
+        touchMemory(created.id);
         expect(readMemory(created.id)).toMatchObject({ name: "Renamed", body });
 
         await updateMemory({ id: created.id, body: `${body}\nmore` });
@@ -157,7 +158,7 @@ describe("memory", () => {
 
       expect(readMemory("mem_link")).toBeNull();
       expect(listAllMemories()).toEqual([]);
-      await touchMemory("mem_link");
+      touchMemory("mem_link");
       expect(await updateMemory({ id: "mem_link", body: "new" })).toBeNull();
       expect(await deleteMemory("mem_link")).toBe(false);
       expect(readFileSync(path("target.md"), "utf-8")).toBe(file("mem_link", "user", "Linked"));
@@ -260,5 +261,58 @@ describe("memory", () => {
     await expect(
       createMemory({ ...SAMPLE_CREATE_INPUT, body: longBody })
     ).rejects.toThrow("max length");
+  });
+
+  describe("counters and history", () => {
+    const path = (id: string) => join(mockVaultDir.value, "memories", "user", `${id}.md`);
+
+    it("doesn't save counters in the file, and keeps those an older file has", async () => {
+      const old = '---\nname: Old\ncreated_at: "2026-01-01T00:00:00Z"\naccess_count: 7\nlast_accessed_at: "2026-01-02T00:00:00Z"\n---\ntext\n';
+      writeFileSync(path("mem_old"), old);
+      writeFileSync(path("mem_old2"), old);
+      expect(readMemory("mem_old")?.access_count).toBe(7);
+
+      touchMemory("mem_old");
+      expect(readMemory("mem_old")?.access_count).toBe(8);
+      expect(readFileSync(path("mem_old"), "utf-8")).toBe(old);
+
+      for (const id of ["mem_old", "mem_old2"]) {
+        await updateMemory({ id, body: "new" });
+        expect(readFileSync(path(id), "utf-8")).not.toMatch(/access/);
+      }
+      expect(readMemory("mem_old")?.access_count).toBe(8);
+      expect(readMemory("mem_old2")).toMatchObject({ access_count: 7, last_accessed_at: "2026-01-02T00:00:00Z" });
+    });
+
+    it("logs every change with enough to bring a deleted memory back", async () => {
+      const { id } = await createMemory(SAMPLE_CREATE_INPUT);
+      await updateMemory({ id, body: "second" });
+      const last = readFileSync(path(id), "utf-8");
+      await deleteMemory(id);
+      await createMemory({ ...SAMPLE_CREATE_INPUT, name: "Other" });
+
+      const changes = listChanges({ id });
+      expect(changes.map((c) => c.action)).toEqual(["create", "update", "delete"]);
+      expect(changes[2].content).toBe(last);
+      expect(listChanges()).toHaveLength(4);
+      expect(listChanges({ limit: 1 })).toMatchObject([{ name: "Other" }]);
+
+      writeFileSync(path(id), changes[2].content);
+      expect(readMemory(id)).toMatchObject({ id, body: "second" });
+    });
+
+    it("still saves and searches when the history can't be used", async () => {
+      closeLocalState();
+      mkdirSync(join(stateDir(), "state.db"), { recursive: true });
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { id } = await createMemory(SAMPLE_CREATE_INPUT);
+        touchMemory(id);
+        expect(readMemory(id)?.body).toBe(SAMPLE_CREATE_INPUT.body);
+        expect(stderr.mock.calls[0][0]).toContain("local history");
+      } finally {
+        stderr.mockRestore();
+      }
+    });
   });
 });

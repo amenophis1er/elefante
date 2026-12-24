@@ -1,13 +1,8 @@
-import type {
-  Manifest,
-  Memory,
-  MemoryMeta,
-  MemoryType,
-  SearchIndex,
-  SearchResult,
-} from "./types.js";
-import { listAllMemories, memoryToMeta, readMemory, touchMemory } from "./memory.js";
-import { getHeadCommit, readVaultFile, vaultFileExists, writeVaultFile } from "./vault.js";
+import type { DatabaseSync } from "node:sqlite";
+import type { Memory, MemoryMeta, MemoryType, SearchResult } from "./types.js";
+import { readAccess, transaction, withIndex } from "./local-state.js";
+import { listMemoryFiles, memoryToMeta, parseMemoryFile, readMemory, touchMemory } from "./memory.js";
+import { readVaultFile } from "./vault.js";
 
 // --- Stop words ---
 
@@ -58,22 +53,10 @@ export function stem(word: string): string {
   return word;
 }
 
-// --- Word tables ---
-
-// Words come from memories and queries, and some, like "constructor", are also names of
-// properties every plain object inherits. So tables have no prototype, and lookups skip it.
-
-function createTable<T>(): Record<string, T> {
-  return Object.create(null);
-}
-
-function lookup<T>(table: Record<string, T>, word: string): T | undefined {
-  return Object.hasOwn(table, word) ? table[word] : undefined;
-}
-
 // --- Synonym dictionary ---
 
-const SYNONYMS: Record<string, string[]> = {
+// A Map, because a plain object also "contains" inherited names such as "constructor"
+const SYNONYMS = new Map<string, string[]>(Object.entries({
   db: ["database"],
   database: ["db"],
   auth: ["authentication", "authorization"],
@@ -104,7 +87,7 @@ const SYNONYMS: Record<string, string[]> = {
   dev: ["development"],
   prod: ["production"],
   api: ["endpoint", "interface"],
-};
+}));
 
 // --- Tokenizer ---
 
@@ -132,7 +115,7 @@ function expandWithSynonyms(keywords: string[], rawQueryWords?: string[]): strin
   if (rawQueryWords) {
     for (const w of rawQueryWords) {
       const lower = w.toLowerCase();
-      const syns = lookup(SYNONYMS, lower);
+      const syns = SYNONYMS.get(lower);
       if (syns) {
         expanded.add(lower);
         for (const s of syns) expanded.add(s);
@@ -140,7 +123,7 @@ function expandWithSynonyms(keywords: string[], rawQueryWords?: string[]): strin
     }
   }
   for (const kw of keywords) {
-    const syns = lookup(SYNONYMS, kw);
+    const syns = SYNONYMS.get(kw);
     if (syns) for (const s of syns) expanded.add(s);
   }
   return [...expanded];
@@ -158,155 +141,80 @@ export function extractTrigrams(text: string): string[] {
   return [...trigrams];
 }
 
-// --- Index building ---
+// --- Index ---
 
-function addToPostingList(list: Record<string, string[]>, term: string, id: string): void {
-  if (!list[term]) list[term] = [];
-  if (!list[term].includes(id)) list[term].push(id);
+/** Field weights for scoring */
+const FIELD_WEIGHTS = { name: 10, tags: 8, description: 5, body: 1 };
+
+/** Fuzzy matching: three-letter pieces of every word, from all fields */
+const TRIGRAM_FIELD = "trigram";
+
+function extractTerms(memory: Memory): Record<string, Iterable<string>> {
+  const tags = memory.tags.map((tag) => tag.toLowerCase());
+  const allText = [memory.name, memory.description ?? "", memory.tags.join(" "), memory.body].join(" ");
+  return {
+    name: extractStemmedKeywords(memory.name),
+    description: extractStemmedKeywords(memory.description ?? ""),
+    tags: new Set([...tags, ...tags.map(stem)]),
+    body: extractStemmedKeywords(memory.body),
+    [TRIGRAM_FIELD]: extractTrigrams(allText),
+  };
 }
 
+/** Brings the index in line with the Markdown files, however they were changed. */
+function refresh(db: DatabaseSync): void {
+  const files = listMemoryFiles();
+  const rows = db.prepare("SELECT path, stamp FROM memories").all() as { path: string; stamp: string }[];
+  const indexed = new Map(rows.map((r) => [r.path, r.stamp]));
+
+  const outdated = files.filter((f) => indexed.get(f.path) !== f.stamp);
+  const present = new Set(files.map((f) => f.path));
+  const gone = [...indexed.keys()].filter((path) => !present.has(path));
+  if (outdated.length === 0 && gone.length === 0) return;
+
+  const entries = outdated.flatMap(({ path, type, id, stamp }) => {
+    try {
+      const memory = parseMemoryFile(readVaultFile(path), type, id);
+      return [{ path, stamp, meta: JSON.stringify(memoryToMeta(memory)), terms: extractTerms(memory) }];
+    } catch {
+      gone.push(path); // malformed, so it can't be found until it is fixed
+      return [];
+    }
+  });
+
+  const deletePostings = db.prepare("DELETE FROM postings WHERE doc = (SELECT doc FROM memories WHERE path = ?)");
+  const deleteMemory = db.prepare("DELETE FROM memories WHERE path = ?");
+  const addMemory = db.prepare("INSERT INTO memories (path, stamp, meta) VALUES (?, ?, ?)");
+  const addPosting = db.prepare("INSERT OR IGNORE INTO postings (term, field, doc) VALUES (?, ?, ?)");
+
+  transaction(db, () => {
+    for (const path of [...gone, ...entries.map((e) => e.path)]) {
+      deletePostings.run(path);
+      deleteMemory.run(path);
+    }
+    for (const { path, stamp, meta, terms } of entries) {
+      const doc = addMemory.run(path, stamp, meta).lastInsertRowid;
+      for (const [field, words] of Object.entries(terms)) {
+        for (const word of words) addPosting.run(word, field, doc);
+      }
+    }
+  });
+}
+
+/** Builds the index again from the Markdown files. Only needed if it is ever wrong. */
 export async function rebuildIndex(): Promise<void> {
-  const memories = listAllMemories();
-  const commitHash = await getHeadCommit();
-  const timestamp = new Date().toISOString();
-
-  const manifest: Manifest = {
-    generated_at: timestamp,
-    version: "0.2",
-    commit: commitHash,
-    count: memories.length,
-    memories: memories.map(memoryToMeta),
-  };
-
-  const fields = {
-    name: createTable<string[]>(),
-    description: createTable<string[]>(),
-    tags: createTable<string[]>(),
-    body: createTable<string[]>(),
-  };
-  const trigramIndex = createTable<string[]>();
-  const df = createTable<number>();
-
-  for (const memory of memories) {
-    const termsInDoc = new Set<string>();
-
-    // Index each field separately
-    for (const kw of extractStemmedKeywords(memory.name)) {
-      addToPostingList(fields.name, kw, memory.id);
-      termsInDoc.add(kw);
-    }
-
-    if (memory.description) {
-      for (const kw of extractStemmedKeywords(memory.description)) {
-        addToPostingList(fields.description, kw, memory.id);
-        termsInDoc.add(kw);
-      }
-    }
-
-    for (const tag of memory.tags) {
-      const normalizedTag = tag.toLowerCase();
-      addToPostingList(fields.tags, normalizedTag, memory.id);
-      termsInDoc.add(normalizedTag);
-      // Also stem the tag
-      const stemmedTag = stem(normalizedTag);
-      if (stemmedTag !== normalizedTag) {
-        addToPostingList(fields.tags, stemmedTag, memory.id);
-        termsInDoc.add(stemmedTag);
-      }
-    }
-
-    for (const kw of extractStemmedKeywords(memory.body)) {
-      addToPostingList(fields.body, kw, memory.id);
-      termsInDoc.add(kw);
-    }
-
-    // Trigrams from all text (for fuzzy/prefix matching)
-    const allText = [memory.name, memory.description ?? "", memory.tags.join(" "), memory.body].join(" ");
-    for (const trigram of extractTrigrams(allText)) {
-      addToPostingList(trigramIndex, trigram, memory.id);
-    }
-
-    // Document frequency
-    for (const term of termsInDoc) {
-      df[term] = (df[term] ?? 0) + 1;
-    }
-  }
-
-  const searchIndex: SearchIndex = {
-    generated_at: timestamp,
-    version: "0.2",
-    fields,
-    trigrams: trigramIndex,
-    docCount: memories.length,
-    df,
-  };
-
-  writeVaultFile("index/manifest.json", JSON.stringify(manifest, null, 2));
-  writeVaultFile("index/search.json", JSON.stringify(searchIndex, null, 2));
-
-  cachedManifest = manifest;
-  cachedSearchIndex = searchIndex;
+  withIndex((db) => {
+    transaction(db, () => db.exec("DELETE FROM postings; DELETE FROM memories;"));
+    refresh(db);
+  });
 }
 
-// --- Cached index ---
-
-let cachedSearchIndex: SearchIndex | null = null;
-let cachedManifest: Manifest | null = null;
-
-const EMPTY_FIELDS = { name: {}, description: {}, tags: {}, body: {} };
-const EMPTY_SEARCH: SearchIndex = { generated_at: "", version: "0.2", fields: EMPTY_FIELDS, trigrams: {}, docCount: 0, df: {} };
-const EMPTY_MANIFEST: Manifest = { generated_at: "", version: "0.2", commit: null, count: 0, memories: [] };
-
-function loadSearchIndex(): SearchIndex {
-  if (cachedSearchIndex) return cachedSearchIndex;
-  if (!vaultFileExists("index/search.json")) return EMPTY_SEARCH;
-  try {
-    const raw = JSON.parse(readVaultFile("index/search.json"));
-    // Support v0.1 index format (upgrade path)
-    if (!raw.fields && raw.keywords) {
-      return {
-        ...EMPTY_SEARCH,
-        fields: { ...EMPTY_FIELDS, body: raw.keywords },
-        trigrams: raw.trigrams ?? {},
-        docCount: raw.docCount ?? 0,
-        df: raw.df ?? {},
-      };
-    }
-    cachedSearchIndex = raw;
-    return cachedSearchIndex!;
-  } catch {
-    return EMPTY_SEARCH;
-  }
-}
-
-function loadManifest(): Manifest {
-  if (cachedManifest) return cachedManifest;
-  if (!vaultFileExists("index/manifest.json")) return EMPTY_MANIFEST;
-  try {
-    cachedManifest = JSON.parse(readVaultFile("index/manifest.json"));
-    return cachedManifest!;
-  } catch {
-    return EMPTY_MANIFEST;
-  }
-}
-
-export function invalidateCache(): void {
-  cachedSearchIndex = null;
-  cachedManifest = null;
+function loadMetas(db: DatabaseSync): Map<number, MemoryMeta> {
+  const rows = db.prepare("SELECT doc, meta FROM memories ORDER BY doc").all() as { doc: number; meta: string }[];
+  return new Map(rows.map((r) => [r.doc, JSON.parse(r.meta) as MemoryMeta]));
 }
 
 // --- BM25 scoring ---
-
-const BM25_K1 = 1.2;
-const BM25_B = 0.75;
-
-/** Field weights for scoring */
-const FIELD_WEIGHTS: Record<string, number> = {
-  name: 10,
-  tags: 8,
-  description: 5,
-  body: 1,
-};
 
 function idf(docFreq: number, totalDocs: number): number {
   if (docFreq === 0 || totalDocs === 0) return 0;
@@ -320,40 +228,46 @@ export async function search(
   filters?: { type?: MemoryType; profile?: string },
   limit: number = 10
 ): Promise<SearchResult[]> {
-  const index = loadSearchIndex();
   const queryWords = query.toLowerCase().replace(/[^\w\s-]/g, " ").split(/\s+/).filter(Boolean);
   const queryRaw = extractKeywords(query);
   const queryStemmed = queryRaw.map(stem);
   const queryExpanded = expandWithSynonyms([...new Set([...queryRaw, ...queryStemmed])], queryWords);
   const queryTrigrams = extractTrigrams(query);
 
-  const scores: Map<string, number> = new Map();
+  const { scores, metaMap } = withIndex((db) => {
+    refresh(db);
+    const metas = loadMetas(db);
+    const find = db.prepare("SELECT doc, field FROM postings WHERE term = ?");
+    const matches = (term: string) =>
+      (find.all(term) as { doc: number; field: string }[]).filter((m) => metas.has(m.doc));
 
-  // Field-weighted keyword scoring with BM25 IDF
-  for (const term of queryExpanded) {
-    const termIdf = idf(lookup(index.df, term) ?? 0, index.docCount);
+    const scores = new Map<string, number>();
+    const addScore = (doc: number, points: number) => {
+      const { id } = metas.get(doc)!;
+      scores.set(id, (scores.get(id) ?? 0) + points);
+    };
 
-    for (const [field, weight] of Object.entries(FIELD_WEIGHTS)) {
-      const postingList = index.fields[field as keyof typeof index.fields] ?? {};
-      const ids = lookup(postingList, term) ?? [];
-      for (const id of ids) {
-        scores.set(id, (scores.get(id) ?? 0) + termIdf * weight);
+    // Field-weighted keyword scoring with BM25 IDF
+    for (const term of queryExpanded) {
+      const found = matches(term).filter((m) => m.field !== TRIGRAM_FIELD);
+      const termIdf = idf(new Set(found.map((m) => m.doc)).size, metas.size);
+      for (const { doc, field } of found) {
+        addScore(doc, termIdf * FIELD_WEIGHTS[field as keyof typeof FIELD_WEIGHTS]);
       }
     }
-  }
 
-  // Trigram scoring (low weight, helps with fuzzy/prefix matching)
-  for (const trigram of queryTrigrams) {
-    const ids = lookup(index.trigrams, trigram) ?? [];
-    for (const id of ids) {
-      scores.set(id, (scores.get(id) ?? 0) + 0.3);
+    // Trigram scoring (low weight, helps with fuzzy/prefix matching)
+    for (const trigram of queryTrigrams) {
+      for (const { doc, field } of matches(trigram)) {
+        if (field === TRIGRAM_FIELD) addScore(doc, 0.3);
+      }
     }
-  }
+
+    return { scores, metaMap: new Map([...metas.values()].map((m) => [m.id, m])) };
+  });
 
   // Exact title match bonus
   const queryLower = query.toLowerCase().trim();
-  const manifest = loadManifest();
-  const metaMap = new Map(manifest.memories.map((m) => [m.id, m]));
 
   for (const [id, meta] of metaMap) {
     if (!scores.has(id)) continue;
@@ -418,7 +332,7 @@ export async function search(
     const memory = readMemory(id);
     if (memory) {
       searchResults.push({ memory, score });
-      touchMemory(id).catch(() => {});
+      touchMemory(id);
     }
   }
 
@@ -436,8 +350,11 @@ export function listMemories(
   limit: number = 20,
   offset: number = 0
 ): MemoryMeta[] {
-  const manifest = loadManifest();
-  let results = manifest.memories;
+  const access = readAccess();
+  let results = withIndex((db) => {
+    refresh(db);
+    return [...loadMetas(db).values()];
+  }).map((m) => ({ ...m, ...access.get(m.id) }));
 
   if (filters?.type) {
     results = results.filter((m) => m.type === filters.type);

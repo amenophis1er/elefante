@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { existsSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTempVault } from "../helpers/vault-harness.js";
 
@@ -12,8 +12,9 @@ vi.mock("../../src/auth.js", () => ({
   resolveAuth: vi.fn(),
 }));
 
-import { rebuildIndex, search, listMemories, invalidateCache, stem } from "../../src/indexer.js";
-import { createMemory } from "../../src/memory.js";
+import { rebuildIndex, search, listMemories, stem } from "../../src/indexer.js";
+import { closeLocalState, stateDir } from "../../src/local-state.js";
+import { createMemory, readMemory } from "../../src/memory.js";
 
 let cleanup: () => Promise<void>;
 
@@ -45,18 +46,68 @@ beforeEach(async () => {
     profile: "owner/repo",
   });
 
-  invalidateCache();
 });
 
 afterEach(async () => {
   await cleanup?.();
 });
 
-describe("rebuildIndex", () => {
-  it("creates index/manifest.json and index/search.json files", async () => {
+describe("the index", () => {
+  const file = (id: string) => join(mockVaultDir.value, "memories", "user", `${id}.md`);
+  const write = (id: string, name: string, more = "") =>
+    writeFileSync(file(id), `---\nname: ${name}\nupdated_at: "2026-01-01T00:00:00Z"\n${more}---\ntext\n`);
+  const names = () => listMemories().map((m) => m.name);
+  const everyFile = () =>
+    readdirSync(mockVaultDir.value, { recursive: true, encoding: "utf-8" })
+      .filter((f) => !f.startsWith(".git/") && statSync(join(mockVaultDir.value, f)).isFile())
+      .map((f) => [f, readFileSync(join(mockVaultDir.value, f), "utf-8")]);
+
+  it("is not in the vault, and searching changes nothing there", async () => {
+    const before = everyFile();
+    const [first] = await search("typescript");
+    await search("typescript");
     await rebuildIndex();
-    expect(existsSync(join(mockVaultDir.value, "index/manifest.json"))).toBe(true);
-    expect(existsSync(join(mockVaultDir.value, "index/search.json"))).toBe(true);
+
+    expect(everyFile()).toEqual(before);
+    expect(before.map(([name]) => name).filter((name) => name.startsWith("index"))).toEqual([]);
+    expect(readMemory(first.memory.id)).toMatchObject({ access_count: 2 });
+    expect(listMemories().find((m) => m.id === first.memory.id)?.access_count).toBe(2);
+    expect(readMemory(first.memory.id)?.last_accessed_at).toMatch(/^20/);
+  });
+
+  it("follows files that are added, edited and deleted by hand", async () => {
+    write("mem_hand", "Giraffe");
+    expect((await search("giraffe"))[0].memory.id).toBe("mem_hand");
+
+    // Same size and same modification time
+    const { atime, mtime } = statSync(file("mem_hand"));
+    write("mem_hand", "Leopard");
+    utimesSync(file("mem_hand"), atime, mtime);
+    expect((await search("leopard"))[0].memory.id).toBe("mem_hand");
+    expect(names()).not.toContain("Giraffe");
+
+    rmSync(file("mem_hand"));
+    expect(names()).not.toContain("Leopard");
+    expect(await search("leopard", { type: "user" })).toEqual([]);
+  });
+
+  it("leaves out a file it can't read, until it is fixed", () => {
+    write("mem_bad", "Broken", "tags: [unclosed\n");
+    write("mem_number", "Number", "tags: [2026]\n");
+    expect(names()).toHaveLength(3);
+    write("mem_bad", "Fixed");
+    expect(names()).toContain("Fixed");
+  });
+
+  it.each([
+    ["deleted", (path: string) => rmSync(path)],
+    ["damaged", (path: string) => writeFileSync(path, "not a database ".repeat(1000))],
+  ])("is rebuilt when it was %s", async (_name, harm) => {
+    const before = (await search("typescript")).map((r) => [r.memory.id, r.score.toFixed(3)]);
+    closeLocalState();
+    harm(join(stateDir(), "index.db"));
+    expect((await search("typescript")).map((r) => [r.memory.id, r.score.toFixed(3)])).toEqual(before);
+    expect(listMemories()).toHaveLength(3);
   });
 });
 
@@ -120,7 +171,6 @@ describe("search", () => {
       body: "Always use strict linting rules and strict formatting",
       tags: ["style"],
     });
-    invalidateCache();
 
     const results = await search("strict", undefined, 1);
     expect(results.length).toBe(1);
@@ -169,24 +219,6 @@ describe("listMemories", () => {
   });
 });
 
-describe("invalidateCache", () => {
-  it("forces reload so newly created memories appear", async () => {
-    const beforeCount = listMemories().length;
-
-    await createMemory({
-      name: "Post-invalidate memory",
-      type: "user",
-      body: "This memory was created after initial setup",
-      tags: ["test"],
-    });
-
-    invalidateCache();
-
-    const afterCount = listMemories().length;
-    expect(afterCount).toBe(beforeCount + 1);
-  });
-});
-
 describe("stem", () => {
   it("strips common suffixes", () => {
     expect(stem("testing")).toBe("test");
@@ -214,7 +246,6 @@ describe("search v2 improvements", () => {
       type: "project",
       body: "We use strict linting in the pipeline",
     });
-    invalidateCache();
 
     const results = await search("linting");
     expect(results.length).toBeGreaterThanOrEqual(2);
@@ -234,7 +265,6 @@ describe("search v2 improvements", () => {
       type: "reference",
       body: "We use SQLite for local persistence of session data",
     });
-    invalidateCache();
 
     const results = await search("persist");
     expect(results.length).toBeGreaterThanOrEqual(1);
@@ -267,10 +297,7 @@ describe("words that are also built-in property names", () => {
     // Fuzzy matching may still find similar words, with a low score
     const best = async () => Math.max(0, ...(await search(word)).map((r) => r.score));
 
-    invalidateCache();
-    expect(await best()).toBeLessThan(1); // index read from disk
-    await rebuildIndex();
-    expect(await best()).toBeLessThan(1); // index just built
+    expect(await best()).toBeLessThan(1);
   });
 
   it.each(WORDS)("saves and finds memories containing %s", async (word) => {
@@ -279,7 +306,7 @@ describe("words that are also built-in property names", () => {
     const found = async () => (await search(word, undefined, 2)).map((r) => r.memory.id).sort();
 
     expect(await found()).toEqual([inText.id, inTag.id].sort());
-    invalidateCache();
+    await rebuildIndex();
     expect(await found()).toEqual([inText.id, inTag.id].sort());
 
     const ordinary = await createMemory({ name: "Ordinary", type: "user", body: "zebra" });

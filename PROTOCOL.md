@@ -1,19 +1,19 @@
 # Elefante Protocol Specification
 
-**Version:** 0.1.0-draft  
+**Version:** 0.2.0-draft  
 **Status:** Draft  
 **Authors:** Amen  
-**Date:** 2026-04-14
+**Date:** 2026-12-23
 
 ---
 
 ## Abstract
 
-Elefante is the open, Git-native memory protocol for MCP agents: portable, inspectable, versioned, and human-editable.
+Elefante is an open, local-first memory protocol for MCP agents: portable, inspectable, and human-editable.
 
-It defines a standard format for storing, retrieving, and searching AI agent memories using a Git repository as the storage backend — no server, no database, no infrastructure beyond a Git remote.
+It defines a standard format for storing, retrieving, and searching AI agent memories as plain Markdown files. A vault is a folder on your computer. It needs no server, account or Git repository; Git can be added to sync it between devices and keep a full history.
 
-Memory is not only retrieval. It is also **ownership**, **auditability**, and **portability**. Today's agent memory systems optimize for retrieval quality while locking users into opaque, vendor-controlled storage. Elefante makes a different trade-off: your memory lives in a Git repo you own, as Markdown files you can read, with a full version history you can audit, using credentials you already have. Any agent that speaks MCP can read and write to it. Any human can read and edit it with a text editor.
+Memory is not only retrieval. It is also **ownership**, **auditability**, and **portability**. Today's agent memory systems optimize for retrieval quality while locking users into opaque, vendor-controlled storage. Elefante makes a different trade-off: your memory lives in files you own and can read. Any agent that speaks MCP can read and write to it. Any human can read and edit it with a text editor.
 
 ---
 
@@ -76,12 +76,12 @@ Elefante is **not** built for:
 
 ### 1.5 Design Goals
 
-1. **Zero infrastructure.** No server, no database, no Docker, no cloud functions. A Git remote and a local process.
+1. **Zero infrastructure.** No server, no Docker, no cloud functions. A folder and a local process.
 2. **Agent-agnostic.** Any agent that supports MCP can use Elefante. The protocol does not assume Claude, GPT, or any specific provider.
 3. **Human-readable and human-editable.** Memories are Markdown files. A user should be able to open the vault in GitHub, read any memory, and edit it with confidence.
-4. **Zero-config for most users.** If `git` or `gh` is installed and authenticated, Elefante should work without any additional setup.
-5. **Offline-first.** The local clone is the source of truth for reads. Network is only needed for sync.
-6. **Inspectable.** No hidden state. Everything is in the repo — memories, indexes, configuration.
+4. **Zero-config for most users.** A local vault needs no setup beyond `elefante init`. If `git` is authenticated, sync needs no further credentials.
+5. **Local-first.** The Markdown files on this computer are the source of truth. Network is only needed for sync.
+6. **Inspectable.** Every memory and setting is a readable file in the vault. What Elefante keeps outside it is limited to an index, access counters and a change log (Section 4.4).
 
 ### 1.6 Non-Goals
 
@@ -95,10 +95,11 @@ Elefante is **not** built for:
 
 | Term | Definition |
 |---|---|
-| **Vault** | A Git repository that conforms to the Elefante directory structure and contains memory files. |
+| **Vault** | A folder that conforms to the Elefante directory structure and contains memory files. It may be a Git repository. |
 | **Memory** | A single unit of persistent context, stored as one Markdown file with YAML frontmatter. |
 | **Profile** | A named scope that partitions memories. Typically one profile per project, agent, or context. |
-| **Index** | A generated JSON file that enables fast search and listing without reading every memory file. |
+| **Index** | A generated local database that enables fast search and listing without reading every memory file. |
+| **Local state** | What one computer keeps about a vault outside it: the index, access counters and change log. Never synced. |
 | **MCP Server** | A local stdio process that exposes Elefante operations as MCP tools to AI agents. |
 | **Provider** | The storage backend implementation. The reference provider is GitHub, but the protocol is provider-agnostic (GitLab, Gitea, local bare repo, etc.). |
 
@@ -141,9 +142,12 @@ Every memory is a Markdown file with YAML frontmatter. The following fields are 
 |---|---|---|---|
 | `profile` | `string` | `null` | Profile scope. `null` means global (applies to all profiles). |
 | `description` | `string` | `null` | One-line description. Max 200 characters. Used for index and search. |
-| `importance` | `integer` | `0` | Access counter. Incremented each time the memory is retrieved. |
-| `last_accessed_at` | `string` | `null` | ISO 8601 timestamp of last retrieval. |
+| `importance` | `integer` | `0` | Raises the memory in search results. |
 | `tags` | `string[]` | `[]` | Free-form tags for additional categorization. |
+
+#### Access Counters
+
+How often and when a memory was last retrieved (`access_count` and `last_accessed_at`) is local state, not part of the file. Implementations MUST NOT write these fields to memory files, because reading or searching must never change a synced file. Files written by v0.1 may still contain them; an implementation SHOULD use them as the starting count.
 
 #### Reserved Fields
 
@@ -164,7 +168,6 @@ importance: 3
 tags: [testing, database]
 created_at: "2026-04-14T10:30:00Z"
 updated_at: "2026-04-14T14:22:00Z"
-last_accessed_at: "2026-04-14T14:22:00Z"
 ---
 
 Do not mock the database in integration tests — use a real connection to a test database.
@@ -196,14 +199,15 @@ Implementations MUST NOT follow symbolic links inside the vault.
 Created → Active → (Accessed)* → Updated → ... → Deleted
                                                       │
                                                       ▼
-                                              Git history retains
-                                              the full record
+                                              The local change log, and
+                                              Git history if used,
+                                              retain the content
 ```
 
-- **Creation:** A new `.md` file is committed to the vault.
-- **Access:** `importance` is incremented, `last_accessed_at` is updated. This MAY be batched to avoid excessive commits.
-- **Update:** Frontmatter and/or body are modified. `updated_at` is set. A new commit is created.
-- **Deletion:** The file is removed. Git history preserves the content. Implementations MAY offer a "soft delete" by moving files to an `_archive/` directory instead.
+- **Creation:** A new `.md` file is added to the vault, and committed if the vault uses Git.
+- **Access:** The counters in local state are updated. The file does not change.
+- **Update:** Frontmatter and/or body are modified, and `updated_at` is set.
+- **Deletion:** The file is removed. Its content stays in the change log of the computer that deleted it, and in Git history. To remove a secret for good, delete it from both.
 
 ---
 
@@ -226,12 +230,6 @@ elefante-vault/
 │       └── mem_*.md
 ├── profiles/
 │   └── {profile_id}.yaml        # Profile definitions
-├── index/
-│   ├── manifest.json            # All memories metadata (generated)
-│   └── search.json              # Search index (generated)
-├── .github/
-│   └── workflows/
-│       └── reindex.yaml         # Rebuilds index on push
 ├── .gitignore
 └── README.md
 ```
@@ -246,11 +244,6 @@ version: "0.1"
 
 # Default profile for unscoped operations
 default_profile: null
-
-# Index settings
-index:
-  # Auto-rebuild on local writes (disable if using GitHub Actions)
-  auto_rebuild: true
 
 # Memory defaults
 memory:
@@ -273,60 +266,20 @@ created_at: "2026-04-14T10:00:00Z"
 
 When a memory has `profile: proj_acme-api`, it is scoped to that profile. When `profile` is `null`, the memory is global and visible to all profiles.
 
-### 4.4 Index Files
+### 4.4 Local State
 
-Index files are **generated artifacts** — they MUST NOT be manually edited. They are committed to the repo so that consumers (including the MCP server) can read them without walking the full directory tree.
+Each computer keeps two SQLite databases per vault, in `~/.elefante/state/{folder name}-{hash of the vault's path}/`. The `ELEFANTE_STATE_DIR` environment variable changes the parent folder.
 
-#### manifest.json
+| File | Contents | If deleted |
+|---|---|---|
+| `index.db` | Search index and memory metadata | Rebuilt from the Markdown files on next use |
+| `state.db` | Access counters and the change log | Lost, so back it up if you need the log |
 
-A flat array of all memory metadata (frontmatter only, no body):
+Local state MUST NOT be placed in the vault or synced. Sync tools can corrupt an SQLite file or split it into conflicting copies, and two devices that write generated files conflict even when their memories don't.
 
-```json
-{
-  "generated_at": "2026-04-14T15:00:00Z",
-  "version": "0.1",
-  "count": 42,
-  "memories": [
-    {
-      "id": "mem_a1b2c3d4e5f6",
-      "type": "feedback",
-      "name": "No database mocking in tests",
-      "description": "Integration tests must use real database connections",
-      "profile": "proj_acme-api",
-      "importance": 3,
-      "tags": ["testing", "database"],
-      "created_at": "2026-04-14T10:30:00Z",
-      "updated_at": "2026-04-14T14:22:00Z",
-      "last_accessed_at": "2026-04-14T14:22:00Z",
-      "path": "memories/feedback/mem_a1b2c3d4e5f6.md"
-    }
-  ]
-}
-```
+The state belongs to the vault's path. After moving a vault, the index is rebuilt, and the counters and log start again unless the state folder is renamed to match.
 
-#### search.json
-
-A keyword index optimized for client-side search:
-
-```json
-{
-  "generated_at": "2026-04-14T15:00:00Z",
-  "version": "0.1",
-  "trigrams": {
-    "dat": ["mem_a1b2c3d4e5f6", "mem_x9y8z7w6v5u4"],
-    "bas": ["mem_a1b2c3d4e5f6"],
-    "tes": ["mem_a1b2c3d4e5f6", "mem_j3k4l5m6n7o8"],
-    "moc": ["mem_a1b2c3d4e5f6"]
-  },
-  "keywords": {
-    "database": ["mem_a1b2c3d4e5f6", "mem_x9y8z7w6v5u4"],
-    "testing": ["mem_a1b2c3d4e5f6", "mem_j3k4l5m6n7o8"],
-    "mock": ["mem_a1b2c3d4e5f6"]
-  }
-}
-```
-
-**Search algorithm:** The MCP server loads `search.json` into memory. On a search query, it extracts trigrams and keywords from the query, intersects/unions the posting lists, and ranks by frequency + recency + importance. This is fast (sub-millisecond for <10k memories) and requires no external dependencies.
+**Change log.** Every create, update and delete made through Elefante on this computer is recorded with the full file: as saved, or as it was before a delete. Changes pulled from other devices or made by hand are not recorded. `elefante log` shows it, and `elefante log --json` prints all of it, one JSON object per line, as a backup.
 
 ---
 
@@ -338,17 +291,16 @@ A keyword index optimized for client-side search:
 Agent calls memory_write
   → MCP server validates input
   → Generate ID (mem_{nanoid(12)})
-  → Create .md file with frontmatter + body
-  → Place in memories/{type}/
-  → Rebuild index (if auto_rebuild enabled)
-  → git add + git commit
-  → git push (async, non-blocking)
+  → With Git: bring the vault up to date (Section 5.7); stop with an error if it is stuck
+  → Create .md file with frontmatter + body in memories/{type}/
+  → Record the change in the local change log
+  → With Git: commit, then push (a failed push is retried by the next sync)
   → Return memory object to agent
 ```
 
 ### 5.2 Commit Batching
 
-Every write creates a Git commit, and every commit triggers a push. For a single memory write this is fine (~200ms local commit, ~500ms async push). But chatty agents that write multiple memories in rapid succession can create excessive Git noise.
+This section applies to vaults that use Git. Every write creates a Git commit, and every commit triggers a push. For a single memory write this is fine (~200ms local commit, ~500ms async push). But chatty agents that write multiple memories in rapid succession can create excessive Git noise.
 
 Implementations SHOULD support **commit batching**:
 
@@ -366,29 +318,27 @@ sync:
 
 **Rationale:** Git history is one of Elefante's core value propositions. One-commit-per-memory gives the cleanest history (`git log` shows exactly when each memory was created/changed). Batching trades auditability for performance. The default favors auditability because that's the value proposition; users with chatty agents can opt into batching.
 
-**Crash safety in batched mode:** In batched mode, writes that have not yet been committed live only in the filesystem. If the MCP server process crashes during the batch window, those memory files exist on disk but are not yet in Git history. Implementations MUST use a write-ahead strategy: write the `.md` file to disk **before** returning success to the agent, and persist a `~/.elefante/pending.json` file listing uncommitted writes. On next startup, the MCP server MUST check for pending writes and commit them. This means batched mode has a durability guarantee of "on disk but not yet in Git" during the window — the memory file is never lost, but it may not appear in `git log` until the next startup or flush. This is a weaker guarantee than immediate mode, and the CLI SHOULD warn users when enabling batched mode.
+**Crash safety in batched mode:** In batched mode, writes that have not yet been committed live only in the filesystem. If the MCP server process crashes during the batch window, those memory files exist on disk but are not yet in Git history. Implementations MUST use a write-ahead strategy: write the `.md` file to disk **before** returning success to the agent, and commit any uncommitted memory files it finds in the vault at the next sync or startup. This means batched mode has a durability guarantee of "on disk but not yet in Git" during the window — the memory file is never lost, but it may not appear in `git log` until the next startup or flush. This is a weaker guarantee than immediate mode, and the CLI SHOULD warn users when enabling batched mode.
 
 ### 5.3 Read Path
 
 ```
 Agent calls memory_read (by ID)
-  → MCP server reads file from local clone
+  → MCP server reads the file
   → Parse frontmatter + body
-  → Increment importance, update last_accessed_at
   → Return memory object to agent
-  → (Async) commit access metadata update, push
 ```
 
 ### 5.4 Search Path
 
 ```
 Agent calls memory_search (query, filters)
-  → MCP server loads index/search.json (cached in-memory)
+  → Bring the local index up to date with the files (Section 9.6)
   → Extract trigrams + keywords from query
   → Score candidates from posting lists
-  → Apply filters (type, profile, tags)
+  → Apply filters (type, profile)
   → Read top-N memory files for full content
-  → Touch accessed memories (async)
+  → Update the access counters in local state
   → Return ranked results
 ```
 
@@ -396,7 +346,7 @@ Agent calls memory_search (query, filters)
 
 ```
 Agent calls memory_list (filters)
-  → MCP server loads index/manifest.json (cached in-memory)
+  → Bring the local index up to date with the files (Section 9.6)
   → Apply filters (type, profile, tags)
   → Sort by updated_at DESC (default) or importance DESC
   → Paginate (limit, offset)
@@ -407,29 +357,33 @@ Agent calls memory_list (filters)
 
 ```
 Agent calls memory_delete (id)
-  → MCP server removes the file
-  → Rebuild index
-  → git add + git commit + git push (async)
+  → Record the file in the local change log, then remove it
+  → With Git: commit and push
   → Return confirmation
 ```
 
 ### 5.7 Sync Path
 
-Sync happens transparently and is not exposed as an MCP tool.
+Sync applies to vaults that use Git. It happens on MCP server startup, before each write, periodically (default: every 60 seconds), and on request (`elefante sync`, `memory_sync`).
 
 ```
-On MCP server startup:
-  → git pull --rebase (if local clone exists)
-  → Reload index files into memory
-
-Before write operations:
-  → git pull --rebase (fast-forward if possible)
-  → If conflict: abort write, return error to agent
-
-Periodic (configurable, default 60s):
-  → git fetch + check for remote changes
-  → If remote ahead: git pull --rebase, reload index
+  → Finish or report a rebase that was left open
+  → Commit memory files, profiles and settings that were changed by hand
+  → git fetch
+  → If the remote is ahead: rebase local commits onto it
+  → git push
 ```
+
+The result is one of:
+
+| Result | Meaning | Can memories be saved? |
+|---|---|---|
+| ok | Up to date, or nothing to sync with | Yes |
+| offline | The remote can't be reached | Yes, they are sent later |
+| conflict | The same memory was changed here and on another device | No, until it is resolved |
+| error | The vault is stuck, for example with no branch checked out | No, until it is fixed |
+
+An implementation MUST NOT report a write as successful while the vault is in the last two states. It MUST abort a rebase that it started and could not finish.
 
 ---
 
@@ -639,21 +593,12 @@ The file-per-memory design means that two agents writing **different** memories 
 
 ### 8.3 Conflict Resolution
 
-When `git push` fails due to a conflict:
+When the rebase in Section 5.7 stops on a conflict:
 
-1. `git pull --rebase` to incorporate remote changes.
-2. If rebase succeeds (non-overlapping changes): push again.
-3. If rebase fails (true conflict on the same file):
-   - **Default strategy:** Keep the remote version (last-writer-loses for the local agent). The agent's write is returned as an error, and the agent can retry.
-   - **Alternative strategy (configurable):** Keep both versions — rename the local file with a `-conflict-{timestamp}` suffix and let the user resolve.
+1. Conflicts that are not about what a memory says are settled automatically: files of the v0.1 index are removed, and versions of a memory that differ only in v0.1 access counters are merged.
+2. For any other conflict, the rebase is aborted, both versions are kept in Git, and the files are named in the error. Saving is refused until the user resolves it with Git.
 
-### 8.4 Access Metadata Batching
-
-Incrementing `importance` and updating `last_accessed_at` on every read would create excessive commits. Implementations SHOULD batch these updates:
-
-- Accumulate access events in memory.
-- Flush to disk and commit at most once per minute, or on MCP server shutdown.
-- Access metadata is **advisory** — losing some access events is acceptable.
+Git rename detection MUST be off, or an edit to a deleted memory could be applied to a similar one.
 
 ---
 
@@ -680,10 +625,7 @@ Elefante uses client-side trigram + keyword search, not embeddings. This is a de
 
 ### 9.2 Index Generation
 
-The index is rebuilt by walking all files in `memories/`, parsing their frontmatter and body, and generating two files:
-
-- `index/manifest.json` — metadata for fast listing and filtering.
-- `index/search.json` — trigram and keyword posting lists for search.
+The index is built from the files in `memories/`, by parsing their frontmatter and body. For each file it stores the metadata for listing and filtering, and the trigram and keyword posting lists for search. A file that can't be parsed is left out until it is fixed.
 
 ### 9.3 Trigram Extraction
 
@@ -704,17 +646,11 @@ Given a query, the search algorithm:
 5. Sorts by final score descending.
 6. Applies type and profile filters (post-scoring, to avoid biasing results).
 
-### 9.6 Rebuild Triggers
+### 9.6 Keeping the Index Current
 
-The index MUST be rebuilt:
+Before each search or listing, the implementation compares the files with what the index recorded for them (size and timestamps), and reads again only those that were added, changed or removed. This covers writes by other processes, pulled changes and manual edits alike.
 
-- After any write, update, or delete operation (if `auto_rebuild` is enabled).
-- By a CI/CD pipeline on push (GitHub Action).
-- On-demand via `elefante reindex` CLI command.
-
-### 9.7 Index Staleness
-
-If the index is stale (e.g., a manual file edit without reindex), the MCP server SHOULD detect this by comparing the latest commit hash against the hash stored in the index metadata. If stale, it SHOULD rebuild before serving search queries.
+The index can be deleted at any time. A missing, damaged or older-format index is rebuilt automatically, and `elefante reindex` rebuilds it on demand.
 
 ---
 
@@ -723,8 +659,8 @@ If the index is stale (e.g., a manual file edit without reindex), the MCP server
 The `elefante` CLI is the primary user-facing interface for vault management.
 
 ```
-elefante init <repo-url>       Initialize vault (clone repo to ~/.elefante/vault/)
-elefante status                Show vault status (sync state, memory count, index freshness)
+elefante init [repo-url]       Create a vault in ~/.elefante/vault/, or clone one to sync with
+elefante status                Show vault status (sync state, memory count)
 elefante list [--type TYPE]    List memories
 elefante search <query>        Search memories
 elefante read <id>             Read a specific memory
@@ -732,7 +668,8 @@ elefante add                   Interactively create a memory
 elefante edit <id>             Open memory in $EDITOR
 elefante delete <id>           Delete a memory
 elefante sync                  Pull remote changes, push local changes
-elefante reindex               Rebuild index files
+elefante reindex               Rebuild the local search index
+elefante log [id] [--json]     Show or back up the local change log
 elefante mcp                   Start MCP stdio server (used by agents)
 elefante mcp --sse             Start MCP SSE server (for remote agents)
 elefante export [--format json|md]  Export all memories
@@ -786,7 +723,7 @@ The protocol version follows [Semantic Versioning](https://semver.org/):
 - **Minor:** New optional fields, new tools, new provider support.
 - **Patch:** Clarifications, typo fixes, non-functional changes.
 
-The version is declared in `.elefante/config.yaml` and in index file headers.
+The version is declared in `.elefante/config.yaml`.
 
 ### 12.2 Forward Compatibility
 
@@ -794,7 +731,11 @@ Implementations MUST ignore unknown frontmatter fields. This allows newer writer
 
 ### 12.3 Migration
 
-When the protocol version changes, the CLI MUST provide a `elefante migrate` command that transforms the vault to the new format. Migrations MUST be reversible (via git revert if nothing else).
+Migrations MUST be reversible (via git revert if nothing else).
+
+**From v0.1.** On the first sync or write, the implementation removes `index/manifest.json` and `index/search.json` from the vault and commits that. Uncommitted changes that only touch access counters are moved to local state. Counters already committed in memory files stay there until the memory is next updated.
+
+All devices that share a vault SHOULD be updated together. A device still on v0.1 adds the index files back, and can get conflicts in them.
 
 ---
 
@@ -805,7 +746,7 @@ When the protocol version changes, the CLI MUST provide a `elefante migrate` com
 | Threat | Mitigation |
 |---|---|
 | Unauthorized access to memories | Private repository + Git access controls |
-| Memory poisoning (malicious agent writes) | Git history audit trail + branch protection rules |
+| Memory poisoning (malicious agent writes) | Local change log, and Git history with branch protection rules |
 | Token leakage | Tokens stored in `~/.elefante/` (local only), never in vault |
 | Sensitive data in memories | User responsibility — protocol does not encrypt at rest |
 | Prompt injection via memory content | Agents SHOULD treat memory content as untrusted user input |
@@ -870,7 +811,7 @@ If you need enterprise-scale retrieval across millions of memories, Elefante is 
 
 ### 14.3 "Why not just a database?"
 
-You can. The author's prior system (ReClaude) used Postgres with pg_trgm trigram indexes and it worked well. The costs:
+Elefante does use one, but only as a local index that can be rebuilt. Your memories stay in files. You can also keep them in a database. The author's prior system (ReClaude) used Postgres with pg_trgm trigram indexes and it worked well. The costs:
 
 - You need a server running 24/7 (or a managed database service).
 - You need backups, migrations, monitoring.
@@ -886,7 +827,7 @@ For teams that already run infrastructure, a database is fine. Elefante is for p
 
 The following are explicitly out of scope for v0.1 but are anticipated for future versions:
 
-- **Embeddings index.** An optional `index/embeddings.json` file containing vector embeddings for semantic search. The MCP server would compute cosine similarity locally.
+- **Embeddings index.** Optional vector embeddings in the local index for semantic search. The MCP server would compute cosine similarity locally.
 - **Memory relations.** A `related` field linking memories to each other, enabling graph-based retrieval.
 - **Expiration.** An `expires_at` field for memories that are only relevant until a specific date.
 - **Multi-user vaults.** Shared vaults where multiple users contribute memories, with per-user namespacing.
@@ -928,32 +869,5 @@ MCP configuration for agents:
   }
 }
 ```
-
-## Appendix B: GitHub Action for Reindexing
-
-```yaml
-name: Elefante Reindex
-on:
-  push:
-    paths:
-      - 'memories/**'
-      - 'profiles/**'
-
-jobs:
-  reindex:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npx elefante reindex
-      - uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: 'chore: rebuild index'
-          file_pattern: 'index/*'
-```
-
----
 
 *This document is a living specification. Contributions, critiques, and benchmarks are welcome.*

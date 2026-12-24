@@ -12,8 +12,10 @@ export type {
 
 export { MEMORY_TYPES } from "./types.js";
 export { createMemory, readMemory, updateMemory, deleteMemory, listAllMemories } from "./memory.js";
-export { search, listMemories, rebuildIndex, invalidateCache } from "./indexer.js";
-export { init, isInitialized, getStatus, pull, push, getConfig } from "./vault.js";
+export { search, listMemories, rebuildIndex } from "./indexer.js";
+export { init, isInitialized, getStatus, getConfig } from "./vault.js";
+export { pull, sync, flushBatch } from "./sync.js";
+export { listChanges } from "./local-state.js";
 export { resolveAuth } from "./auth.js";
 export { startMcpServer } from "./mcp-server.js";
 export { buildContext } from "./context.js";

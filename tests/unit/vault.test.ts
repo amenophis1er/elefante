@@ -19,7 +19,6 @@ import {
   isInitialized,
   getConfig,
   commit,
-  pull,
   getHeadCommit,
   getStatus,
 } from "../../src/vault.js";
@@ -175,7 +174,6 @@ describe("vault", () => {
   it("getConfig returns config with correct defaults merged", () => {
     const config = getConfig();
     expect(config.version).toBe("0.1");
-    expect(config.index.auto_rebuild).toBe(true);
     expect(config.memory.max_body_length).toBe(10000);
     expect(config.sync.commit_strategy).toBe("immediate");
     expect(config.sync.batch_window_ms).toBe(5000);
@@ -198,19 +196,39 @@ describe("vault", () => {
     expect(hash).toMatch(/^[0-9a-f]{40}$/);
   });
 
-  it("pull returns error when no remote configured", async () => {
-    const result = await pull();
-    // No remote, so pull fails with an error (not a conflict)
-    expect(result.status).toBe("error");
-    expect(result.message).toBeTruthy();
-  });
-
   it("getStatus returns initialized status with correct shape", async () => {
     const status = await getStatus();
     expect(status.initialized).toBe(true);
     expect(status.clean).toBe(true);
     expect(status.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(status.memoriesCount).toBe(0);
+  });
+
+  it("commits a file that was added and deleted before it was ever committed as nothing", async () => {
+    const before = await getHeadCommit();
+    await commit("nothing", ["memories/user/mem_gone.md"]);
+    expect(await getHeadCommit()).toBe(before);
+  });
+
+  describe("without Git", () => {
+    beforeEach(async () => {
+      mockVaultDir.value = join(mockVaultDir.value, "local");
+      await init();
+    });
+
+    it("init creates a vault that is only a folder", async () => {
+      expect(isInitialized()).toBe(true);
+      expect(existsSync(join(mockVaultDir.value, ".git"))).toBe(false);
+      expect(await getStatus()).toEqual({
+        initialized: true, clean: true, commit: null, memoriesCount: 0, sync: "none", problem: null,
+      });
+      await expect(init()).rejects.toThrow("already initialized");
+    });
+
+    it("init leaves a folder with other files alone", async () => {
+      mockVaultDir.value = join(mockVaultDir.value, "memories");
+      await expect(init()).rejects.toThrow("already contains files");
+    });
   });
 
   it("getStatus detects dirty vault", async () => {
@@ -234,7 +252,6 @@ describe("vault", () => {
     const config = getConfig();
     expect(config.version).toBe("0.2");
     // Defaults should still be present
-    expect(config.index.auto_rebuild).toBe(true);
     expect(config.memory.max_body_length).toBe(10000);
   });
 });

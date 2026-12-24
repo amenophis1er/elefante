@@ -32,16 +32,16 @@ AI agents are stateless by default. Between sessions, they forget everything —
 
 The competitive landscape is crowded with systems optimizing for **retrieval quality** — better embeddings, smarter chunking, graph-aware memory. Elefante does not compete on that axis. Instead, it recognizes that for the target audience (solo developers, CLI-first power users, privacy-conscious teams), the unsolved problems are:
 
-- **Who owns my agent's memory?** You do. It's a Git repo.
+- **Who owns my agent's memory?** You do. It's a folder of files.
 - **What does my agent think it knows about me?** `cat memories/user/*.md` and find out.
-- **What changed since last week?** `git log --since="1 week ago"`.
+- **What changed?** `elefante log`, or `git log` in a vault that uses Git.
 - **How do I use the same memory across Claude, Codex, and Cursor?** Point them at the same MCP server.
-- **How do I back it up?** Every clone is a full backup.
-- **How do I undo a bad memory?** `git revert`.
+- **How do I back it up?** Copy the folder, or sync it with a private Git repo.
+- **How do I undo a bad memory?** Delete it, or use `git revert`.
 
 ### 1.3 The Thesis
 
-A Git repository — specifically, a private Git remote — already solves most of the hard problems in persistent storage:
+Plain Markdown files already solve most of the problem: they are durable, portable, readable in any editor and available offline. Users who want more can put the same files in Git, with a private remote:
 
 | Requirement | Git provides |
 |---|---|
@@ -56,7 +56,7 @@ A Git repository — specifically, a private Git remote — already solves most 
 | Cost | Free (GitHub/GitLab private repos) |
 | Backup | Every clone is a full backup |
 
-What Git does **not** provide — and what Elefante adds — is a structured memory model, a search mechanism, an MCP interface, and conventions that make a pile of files useful to an AI agent.
+What files and Git do **not** provide — and what Elefante adds — is a structured memory model, a search mechanism, an MCP interface, and conventions that make a pile of files useful to an AI agent.
 
 ### 1.4 Target Audience
 
@@ -357,7 +357,7 @@ Agent calls memory_list (filters)
 
 ```
 Agent calls memory_delete (id)
-  → Record the file in the local change log, then remove it
+  → Remove the file, and record its content in the local change log
   → With Git: commit and push
   → Return confirmation
 ```
@@ -368,7 +368,8 @@ Sync applies to vaults that use Git. It happens on MCP server startup, before ea
 
 ```
   → Finish or report a rebase that was left open
-  → Commit memory files, profiles and settings that were changed by hand
+  → Commit changes made by hand: every changed file that Git already tracks,
+    plus new memory files, profiles and settings
   → git fetch
   → If the remote is ahead: rebase local commits onto it
   → git push
@@ -541,7 +542,7 @@ Delete a memory.
 ```json
 {
   "name": "memory_delete",
-  "description": "Permanently delete a memory. The content is preserved in Git history.",
+  "description": "Delete a memory. Its content stays in the change log on this computer, and in Git history if the vault uses Git.",
   "inputSchema": {
     "type": "object",
     "required": ["id"],
@@ -733,7 +734,7 @@ Implementations MUST ignore unknown frontmatter fields. This allows newer writer
 
 Migrations MUST be reversible (via git revert if nothing else).
 
-**From v0.1.** On the first sync or write, the implementation removes `index/manifest.json` and `index/search.json` from the vault and commits that. Uncommitted changes that only touch access counters are moved to local state. Counters already committed in memory files stay there until the memory is next updated.
+**From v0.1.** On the first sync or write, the implementation removes the generated files in `index/` (`manifest.json`, `search.json` and `.gitkeep`) from the vault and commits that. Uncommitted changes that only touch access counters are moved to local state. Counters already committed in memory files stay there until the memory is next updated.
 
 All devices that share a vault SHOULD be updated together. A device still on v0.1 adds the index files back, and can get conflicts in them.
 
@@ -797,7 +798,7 @@ This is the closest alternative and the most likely question. There is a visible
 | **Search** | Purpose-built index optimized for agent retrieval | Obsidian's search, not designed for programmatic use |
 | **Portability** | Zero dependency on any specific app | Requires Obsidian running as the host |
 | **Headless** | Works in CI, containers, SSH sessions | Requires Obsidian GUI (or community workarounds) |
-| **Git-native** | Git is the primary interface — push, pull, clone | Obsidian Git plugin exists but is a secondary workflow |
+| **Git sync** | Built in and optional: commits, pulls and pushes on its own | Obsidian Git plugin exists but is a secondary workflow |
 
 **In short:** Obsidian is a tool for humans that agents can access. Elefante is a tool for agents that humans can access. The data format is similar (Markdown + Git), but the design center is different.
 

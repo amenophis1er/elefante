@@ -226,7 +226,7 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     "memory_delete",
-    "Permanently delete a memory. The content is preserved in Git history.",
+    "Delete a memory. Its content stays in the change log on this computer, and in Git history if the vault uses Git.",
     {
       id: memoryIdSchema.describe("Memory ID to delete"),
     },

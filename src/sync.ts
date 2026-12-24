@@ -74,7 +74,7 @@ async function undoCounterChanges(status: GitStatus): Promise<void> {
     const changed = readContent(readVaultFile(path));
     const saved = readContent(await git(["show", `:${path}`]).catch(() => ""));
     if (!changed || !saved || changed.essence !== saved.essence) continue;
-    if (changed.access_count === saved.access_count && changed.last_accessed_at === saved.last_accessed_at) continue;
+    if (changed.access_count <= saved.access_count) continue; // v0.1 only counted up
     keepAccess(id, changed);
     await git(["checkout", "-q", "--", path]);
   }
@@ -91,6 +91,30 @@ async function commitManualEdits(status: GitStatus): Promise<void> {
   if (files.length > 0) await commit("edit: changes made outside Elefante", files);
 }
 
+/** The versions in a conflict: 1 = common ancestor, 2 = the remote's, 3 = this device's. */
+async function readStages(path: string): Promise<(string | null)[]> {
+  const entries = await gitPaths(["ls-files", "--unmerged", "-z", "--", path]);
+  return Promise.all(
+    [1, 2, 3].map((stage) => {
+      const entry = entries.map((e) => e.split(/[ \t]/)).find((fields) => fields[2] === String(stage));
+      // Only a missing stage means "deleted". A failure to read one must stop everything.
+      return entry ? git(["cat-file", "blob", entry[1]]) : null;
+    })
+  );
+}
+
+/** Whether someone has started to resolve the conflict by editing the file. */
+function isEdited(path: string, stages: (string | null)[]): boolean {
+  if (!vaultFileExists(path)) return false;
+  const toLines = (text: string) => text.split(/\r?\n/); // Git may convert line endings
+  const lines = toLines(readVaultFile(path));
+  // Without two versions to mix, Git leaves the remaining one as it was
+  if (stages.includes(null)) return !stages.some((s) => s !== null && toLines(s).join("\n") === lines.join("\n"));
+  const isMarker = (line: string) => /^(<{7}|\|{7}|={7}|>{7})/.test(line);
+  const known = new Set(stages.flatMap((stage) => toLines(stage!)));
+  return !lines.some(isMarker) || lines.some((line) => !isMarker(line) && !known.has(line));
+}
+
 /**
  * Settles a conflict that isn't about what a memory says: the generated index, or versions
  * that differ only in access counters. Returns false when a person has to decide.
@@ -102,10 +126,9 @@ async function resolveConflict(path: string): Promise<boolean> {
   }
   if (!memoryId(path)) return false;
 
-  // Stages of a conflict: 1 = common ancestor, 2 = the remote's version, 3 = this device's
-  const [base, remote, local] = await Promise.all(
-    [1, 2, 3].map((stage) => git(["show", `:${stage}:${path}`]).catch(() => null))
-  );
+  const stages = await readStages(path);
+  if (isEdited(path, stages)) return false;
+  const [base, remote, local] = stages;
   const essence = (text: string | null) => (text === null ? "deleted" : (readContent(text)?.essence ?? text));
 
   let keep: "--ours" | "--theirs";
@@ -281,12 +304,19 @@ function scheduleBatch(): void {
   batchTimer.unref();
 }
 
+/** Throws when a commit would be lost, for example because no branch is checked out. */
+async function requireHealthyGit(): Promise<void> {
+  const problem = usesGit() ? findGitProblem(await getGitStatus()) : null;
+  if (problem) throw new Error(`The vault can't sync: ${problem}`);
+}
+
 async function commitPending(): Promise<void> {
   if (batchTimer) clearTimeout(batchTimer);
   batchTimer = null;
   if (pendingFiles.size === 0) return;
   const message = pendingMessages.length === 1 ? pendingMessages[0] : `batch: ${pendingMessages.join("; ")}`;
   try {
+    await requireHealthyGit();
     await commit(message, [...pendingFiles]);
   } catch (err) {
     batchFailed = true; // kept, so the next save or sync tries again
@@ -335,7 +365,9 @@ export function saveToVault<T>(
 ): Promise<T | null> {
   return withLock(async () => {
     const batching = pendingFiles.size > 0 && !batchFailed;
-    if (!batching) {
+    if (batching) {
+      await requireHealthyGit();
+    } else {
       await commitPending();
       const pulled = await pullNow();
       if (pulled.status === "conflict" || pulled.status === "error") {

@@ -123,7 +123,11 @@ export function transaction<T>(db: DatabaseSync, fn: () => T): T {
     db.exec("COMMIT");
     return result;
   } catch (err) {
-    if (db.isTransaction) db.exec("ROLLBACK");
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // SQLite had already ended it
+    }
     throw err;
   }
 }
@@ -165,7 +169,10 @@ function withState<T>(fallback: T, fn: (db: DatabaseSync) => T): T {
   try {
     return fn(open("state.db", STATE_VERSION, STATE_SCHEMA, false));
   } catch (err) {
-    console.error(`Elefante could not use its local history: ${err instanceof Error ? err.message : err}`);
+    console.error(
+      `Elefante could not use its local history: ${err instanceof Error ? err.message : err}. ` +
+        `Memories are safe. If this keeps happening, move ${join(stateDir(), "state.db")} away.`
+    );
     return fallback;
   }
 }

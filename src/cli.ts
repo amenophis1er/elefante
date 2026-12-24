@@ -20,7 +20,7 @@ const program = new Command();
 
 program
   .name("elefante")
-  .description("The open, Git-native memory protocol for MCP agents")
+  .description("An open, local-first memory protocol for MCP agents")
   .version(pkg.version);
 
 program
@@ -296,5 +296,10 @@ function parseLimit(value: string, fallback: number): number {
   return n;
 }
 
-await program.parseAsync();
-await flushBatch(); // a batched save would otherwise wait for a timer that never fires
+try {
+  await program.parseAsync();
+  await flushBatch(); // a batched save would otherwise wait for a timer that never fires
+} catch (err) {
+  console.error(`Error: ${err instanceof Error ? err.message : err}`);
+  process.exitCode = 1;
+}

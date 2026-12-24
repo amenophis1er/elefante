@@ -233,6 +233,41 @@ describe("one device", () => {
     expect(names()).toEqual(["From A", "Local"]);
   });
 
+  it("uses the vault's repository whatever the environment says", async () => {
+    mockVaultDir.value = join(root, "project");
+    mkdirSync(mockVaultDir.value);
+    git("init", "-q");
+    vi.stubEnv("GIT_DIR", file(".git"));
+    vi.stubEnv("GIT_WORK_TREE", mockVaultDir.value);
+    on("A");
+    await add("Mine");
+    expect((await sync()).status).toBe("ok");
+    vi.stubEnv("GIT_DIR", undefined);
+    vi.stubEnv("GIT_WORK_TREE", undefined);
+    expectInSync();
+    expect(git("log", "-1", "--format=%s")).toBe("remember: Mine\n");
+    mockVaultDir.value = join(root, "project");
+    expect(() => git("rev-parse", "HEAD")).toThrow(); // still no commits
+  });
+
+  it("can start as a local vault, add Git, and then be joined by another device", async () => {
+    execFileSync("git", ["init", "-q", "--bare", join(root, "empty.git")]);
+    mockVaultDir.value = join(root, "first");
+    await init();
+    await add("First");
+    git("init", "-q");
+    git("remote", "add", "origin", join(root, "empty.git"));
+    expect((await sync()).status).toBe("ok");
+
+    mockVaultDir.value = join(root, "second");
+    await init(join(root, "empty.git"));
+    await add("Second");
+    expectInSync();
+    mockVaultDir.value = join(root, "first");
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expect(names()).toEqual(["First", "Second"]);
+  });
+
   describe("with batched commits", () => {
     const subjects = () => git("log", "--format=%s").split("\n");
     beforeEach(() => write(".elefante/config.yaml", "sync:\n  commit_strategy: batched\n  batch_window_ms: 60000\n"));
@@ -246,6 +281,20 @@ describe("one device", () => {
       expect(subjects()[0]).toBe("batch: remember: One; remember: Two; forget: Two");
       expect((await sync()).status).toBe("ok");
       expectInSync();
+    });
+
+    it("doesn't commit where the batch would be lost", async () => {
+      await add("One");
+      git("checkout", "-q", "--detach");
+      const head = git("rev-parse", "HEAD");
+      await expect(add("Two")).rejects.toThrow("no Git branch");
+      await expect(flushBatch()).rejects.toThrow("no Git branch");
+      expect(git("rev-parse", "HEAD")).toBe(head);
+      git("checkout", "-q", "main");
+      await add("Three");
+      await flushBatch();
+      expect(names()).toEqual(["One", "Three"]);
+      expect(git("status", "--porcelain")).toBe("");
     });
 
     it("stops accepting saves when a batch can't be committed", async () => {
@@ -321,7 +370,13 @@ describe("vaults from v0.1", () => {
     }
   });
 
-  it("keep a real edit when the other device only counted an access", async () => {
+  it.each([
+    ["by default", ""],
+    ["with rebase.backend=apply", "[rebase]\n\tbackend = apply\n"],
+    ["with an editor that fails", "[core]\n\teditor = false\n"],
+  ])("keep a real edit when the other device only counted an access, %s", async (_name, config) => {
+    writeFileSync(join(root, "gitconfig"), readFileSync(join(root, "gitconfig"), "utf-8") + config);
+    vi.stubEnv("GIT_EDITOR", "false");
     on("A");
     write("memories/user/mem_old.md", old("Old", 2));
     commitAll("batch: ");
@@ -330,6 +385,27 @@ describe("vaults from v0.1", () => {
     write("memories/user/mem_old.md", old("Old", 3, "edited"));
     commitAll("update");
     expect((await sync()).status).toBe("ok");
+    expect(readMemory("mem_old")?.body).toBe("edited");
+    expectInSync();
+  });
+
+  it("leave a conflict alone once someone has started to edit it", async () => {
+    on("A");
+    write("memories/user/mem_old.md", old("Old", 2));
+    commitAll("batch: ");
+    git("push", "-q");
+    on("B");
+    write("memories/user/mem_old.md", old("Old", 3, "edited"));
+    commitAll("update");
+    expect(() => git("pull", "--rebase")).toThrow();
+    const conflicted = readFileSync(file("memories/user/mem_old.md"), "utf-8");
+    write("memories/user/mem_old.md", `${conflicted}typed by hand\n`);
+
+    expect(await sync()).toMatchObject({ status: "conflict", message: expect.stringContaining("mem_old.md") });
+    expect(readFileSync(file("memories/user/mem_old.md"), "utf-8")).toContain("typed by hand");
+
+    write("memories/user/mem_old.md", conflicted);
+    expect(await sync()).toMatchObject({ status: "ok" });
     expect(readMemory("mem_old")?.body).toBe("edited");
     expectInSync();
   });

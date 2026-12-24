@@ -21,13 +21,29 @@ const CONFIG_FILE = ".elefante/config.yaml";
 
 const GIT_OPTIONS = [
   "--literal-pathspecs", // a memory ID may contain * or [
-  "-c", "core.editor=true", // never wait for an editor
   "-c", "merge.renames=false", // similar memories are not the same memory
+  "-c", "rebase.backend=merge", // the other one can't show both sides of a conflict
 ];
+
+/**
+ * Git hooks and some dotfile setups export variables that point Git at another repository.
+ * With those, saving a memory would commit the vault's files there.
+ */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env, GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" }; // never wait for an editor
+  for (const name of [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  ]) {
+    delete (env as NodeJS.ProcessEnv)[name];
+  }
+  return env;
+}
 
 export async function git(args: string[]): Promise<string> {
   const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
     cwd: VAULT_DIR,
+    env: gitEnv(),
     maxBuffer: 64 * 1024 * 1024,
   });
   return stdout;
@@ -68,7 +84,7 @@ export async function init(repoUrl?: string): Promise<void> {
   }
 
   mkdirSync(dirname(VAULT_DIR), { recursive: true });
-  await exec("git", ["clone", "--", repoUrl, VAULT_DIR]);
+  await exec("git", ["clone", "--", repoUrl, VAULT_DIR], { env: gitEnv() });
   createStructure();
 
   await git(["add", "."]);

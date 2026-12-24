@@ -35,8 +35,8 @@ export function ConfirmDelete({ memoryName, onConfirm, onCancel }: Props) {
           Forget this memory?
         </h3>
         <p style={{ margin: "8px 0 18px", fontSize: 13, color: "var(--fg)", lineHeight: 1.5 }}>
-          <b>{memoryName}</b> will be removed from the vault. It will still be preserved in Git
-          history.
+          <b>{memoryName}</b> will be removed from the vault. Its content stays in this
+          computer's change log, and in Git history if the vault uses Git.
         </p>
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button

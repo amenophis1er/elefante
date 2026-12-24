@@ -193,11 +193,18 @@ export async function commit(message: string, files: string[]): Promise<void> {
   if (!usesGit()) return;
   // Git refuses paths it has never seen, such as a memory added and deleted in one batch
   const missing = files.filter((f) => !vaultFileExists(f));
-  const deleted = new Set(missing.length > 0 ? await gitPaths(["ls-files", "-z", "--", ...missing]) : []);
-  const known = files.filter((f) => !missing.includes(f) || deleted.has(f));
+  let staged = new Set<string>();
+  let committed = new Set<string>();
+  if (missing.length > 0) {
+    staged = new Set(await gitPaths(["ls-files", "-z", "--", ...missing]));
+    // `git rm` has already taken a file out of the staged ones
+    committed = new Set(await gitPaths(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...missing]).catch(() => []));
+  }
+  const toAdd = files.filter((f) => !missing.includes(f) || staged.has(f));
+  const known = files.filter((f) => toAdd.includes(f) || committed.has(f));
   if (known.length === 0) return;
 
-  await git(["add", "-A", "--", ...known]);
+  if (toAdd.length > 0) await git(["add", "-A", "--", ...toAdd]);
   try {
     await git(["commit", "-q", "-m", message, "--", ...known]);
   } catch (err) {

@@ -165,6 +165,25 @@ describe("two devices", () => {
     expect(readMemory(other.id)?.body).not.toContain("changed on B");
   });
 
+  it.each([
+    ["rm", (path: string) => rmSync(file(path))],
+    ["git rm", (path: string) => git("rm", "-q", path)],
+    ["git mv", (path: string) => git("mv", path, "memories/user/mem_moved.md")],
+  ])("send a file removed by hand with %s", async (command, remove) => {
+    on("A");
+    const { id } = await add("Removed");
+    on("B");
+    await add("From B");
+    on("A");
+    remove(`memories/user/${id}.md`);
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expectInSync();
+    on("B");
+    await sync();
+    expect(names()).toEqual(command === "git mv" ? ["From B", "Removed"] : ["From B"]);
+    expect(readMemory(id)).toBeNull();
+  });
+
   it("send files that were edited by hand", async () => {
     on("A");
     const { id } = await add("Edited", "before");

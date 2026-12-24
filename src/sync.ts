@@ -108,10 +108,13 @@ function isEdited(path: string, stages: (string | null)[]): boolean {
   if (!vaultFileExists(path)) return false;
   const toLines = (text: string) => text.split(/\r?\n/); // Git may convert line endings
   const lines = toLines(readVaultFile(path));
-  // Without two versions to mix, Git leaves the remaining one as it was
-  if (stages.includes(null)) return !stages.some((s) => s !== null && toLines(s).join("\n") === lines.join("\n"));
+  const [, remote, local] = stages;
+  if (remote === null || local === null) {
+    // Deleted on one side: there is nothing to mix, so Git leaves the other version as it was
+    return toLines((remote ?? local)!).join("\n") !== lines.join("\n");
+  }
   const isMarker = (line: string) => /^(<{7}|\|{7}|={7}|>{7})/.test(line);
-  const known = new Set(stages.flatMap((stage) => toLines(stage!)));
+  const known = new Set(stages.flatMap((stage) => (stage === null ? [] : toLines(stage))));
   return !lines.some(isMarker) || lines.some((line) => !isMarker(line) && !known.has(line));
 }
 
@@ -316,6 +319,10 @@ async function commitPending(): Promise<void> {
   if (pendingFiles.size === 0) return;
   const message = pendingMessages.length === 1 ? pendingMessages[0] : `batch: ${pendingMessages.join("; ")}`;
   try {
+    if (usesGit() && isRebasing()) {
+      const repaired = await pullNow();
+      if (repaired.status === "conflict") throw new Error(repaired.message);
+    }
     await requireHealthyGit();
     await commit(message, [...pendingFiles]);
   } catch (err) {
@@ -364,7 +371,7 @@ export function saveToVault<T>(
   write: () => { result: T; message: string; files: string[] } | null
 ): Promise<T | null> {
   return withLock(async () => {
-    const batching = pendingFiles.size > 0 && !batchFailed;
+    const batching = pendingFiles.size > 0 && !batchFailed && !isRebasing();
     if (batching) {
       await requireHealthyGit();
     } else {

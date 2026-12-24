@@ -408,6 +408,39 @@ describe("vaults from v0.1", () => {
     expectInSync();
   });
 
+  it("merge a memory that both devices added with different counters", async () => {
+    for (const [device, count] of [["A", 2], ["B", 5]] as const) {
+      on(device);
+      write("memories/user/mem_same.md", old("Same", count));
+      commitAll("remember");
+    }
+    for (const device of ["A", "B"] as const) {
+      on(device);
+      expect(await sync()).toMatchObject({ status: "ok" });
+      expectInSync();
+    }
+    expect(names()).toEqual(["Old", "Same"]);
+  });
+
+  it("finish a rebase left open while a batch is waiting", async () => {
+    write(".elefante/config.yaml", "sync:\n  commit_strategy: batched\n  batch_window_ms: 60000\n");
+    writeIndex('{"by":"B"}');
+    commitAll("remember");
+    on("A");
+    writeIndex('{"by":"A"}');
+    commitAll("remember");
+    git("push", "-q");
+    on("B");
+    offline();
+    await add("Waiting");
+    online();
+    expect(() => git("pull", "--rebase")).toThrow();
+    await add("Next");
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expectInSync();
+    expect(names()).toEqual(["Next", "Old", "Waiting"]);
+  });
+
   it("leave a conflict alone once someone has started to edit it", async () => {
     on("A");
     write("memories/user/mem_old.md", old("Old", 2));

@@ -95,7 +95,7 @@ function open(file: string, version: number, schema: string, disposable: boolean
   const db = new (loadSqlite().DatabaseSync)(path);
   try {
     db.exec("PRAGMA busy_timeout = 30000"); // another process may be building the index
-    db.exec("PRAGMA journal_mode = WAL");
+    useWal(db);
     db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA cache_size = -65536"); // 64 MB at most
     transaction(db, () => {
@@ -114,6 +114,20 @@ function open(file: string, version: number, schema: string, disposable: boolean
   }
   connections.set(path, db);
   return db;
+}
+
+/** SQLite doesn't wait for this one when several processes open a new database at once. */
+function useWal(db: DatabaseSync): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL");
+      return;
+    } catch (err) {
+      const busy = ((err as { errcode?: number }).errcode ?? 0) % 256 === 5; // SQLITE_BUSY
+      if (!busy || attempt === 200) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + Math.random() * 40);
+    }
+  }
 }
 
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {

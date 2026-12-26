@@ -68,6 +68,7 @@ const COMMON = `
     return result;
   };
   if (process.env.FAILING === "NAME") fail("NAME is broken");
+  if (process.env.SILENT === "NAME" && args[1].startsWith("add")) process.exit(3);
 `;
 
 /** Only these agents are on the PATH, whatever this computer has. */

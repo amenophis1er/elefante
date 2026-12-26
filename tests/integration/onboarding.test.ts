@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installAgents, installPackage, pretendTerminal } from "../helpers/agents.js";
 import { createSandbox, finished } from "../helpers/cli.js";
 
@@ -150,18 +150,21 @@ describe("the copy that agents start", () => {
       writeFileSync(join(modules, path, "package.json"), JSON.stringify({ main: "index.js", ...manifest }));
       writeFileSync(join(modules, path, "index.js"), code);
     };
-    add("shared", { version: "1.0.0" }, "module.exports = 1");
-    add("user", { version: "1.0.0", dependencies: { shared: "2" } }, "module.exports = require('shared')");
-    add("user/node_modules/shared", { version: "2.0.0", dependencies: { user: "1" } }, "module.exports = 2");
+    add("shared", { version: "2.0.0" }, "module.exports = 'shared 2'");
+    add("other", { version: "2.0.0" }, "module.exports = 'other 2'");
+    // Inside `user`, `other` has to get the `shared` that is there too. It also needs `user` again
+    add("user", { version: "1.0.0", dependencies: { other: "1", shared: "1" } }, "exports.all = [require('other'), require('shared')]");
+    add("user/node_modules/other", { version: "1.0.0", dependencies: { shared: "1", user: "1" } }, "module.exports = 'other 1 with ' + require('shared')");
+    add("user/node_modules/shared", { version: "1.0.0" }, "module.exports = 'shared 1'");
     const manifest = join(modules, "elefante-mcp", "package.json");
     const content = JSON.parse(readFileSync(manifest, "utf-8"));
-    writeFileSync(manifest, JSON.stringify({ ...content, dependencies: { ...content.dependencies, shared: "1", user: "1" } }));
+    writeFileSync(manifest, JSON.stringify({ ...content, dependencies: { ...content.dependencies, other: "2", shared: "2", user: "1" } }));
 
     expect(await setup(cli)).toMatchObject({ code: 0, stderr: "" });
     rmSync(join(box.root, "npx-7.0.0"), { recursive: true });
     const copy = home(".elefante", "app", "versions", "7.0.0", "node_modules");
-    const child = box.startNode("-p", `[require(${JSON.stringify(join(copy, "shared"))}), require(${JSON.stringify(join(copy, "user"))})].join()`);
-    expect((await finished(child)).stdout.trim()).toBe("1,2");
+    const child = box.startNode("-p", `[require(${JSON.stringify(join(copy, "shared"))}), ...require(${JSON.stringify(join(copy, "user"))}).all].join()`);
+    expect((await finished(child)).stdout.trim()).toBe("shared 2,other 1 with shared 1,shared 1");
     const doctor = await finished(box.startNode(launcher(), "doctor"));
     expect(doctor).toMatchObject({ code: 0, stdout: expect.stringContaining("Claude Code is connected") });
     // Only what it needs, not what else is there
@@ -211,7 +214,7 @@ describe("the questions", () => {
 
   it("let people choose, also when they type ahead", async () => {
     // Connect? choose: Claude yes, Codex no, Pi yes. Allow? yes. Copy? yes
-    expect(await answer("choose\ny\nn\n\n\ny\n", "setup")).toMatchObject({ code: 0, stderr: "" });
+    expect(await answer("choose\ny\nn\ny\ny\ny\n", "setup")).toMatchObject({ code: 0, stderr: "" });
     const { claude, codex, pi } = connected();
     expect([claude, codex, pi].map(Boolean)).toEqual([true, false, true]);
     expect(json(".claude", "settings.json").permissions.allow).toHaveLength(6);
@@ -227,6 +230,25 @@ describe("the questions", () => {
     expect((await box.run("list")).stdout).toContain("No memories");
     expect(await answer("n\n", "disconnect")).toMatchObject({ code: 0, stdout: expect.stringContaining("Nothing was changed") });
     expect(Object.values(connected()).filter(Boolean)).toHaveLength(3);
+  });
+
+  it("don't take an Enter from before for a yes", async () => {
+    expect(await answer("y\n\n\n\n", "setup")).toMatchObject({ code: 1, stderr: expect.stringContaining("Stopped") });
+    expect(existsSync(settings())).toBe(false);
+  });
+
+  it("take Enter for a yes, and stop at Ctrl+C", async () => {
+    const child = box.start("setup");
+    let shown = "";
+    const until = (text: string) => vi.waitFor(() => expect(shown).toContain(text), { timeout: 10_000 });
+    child.stdout.on("data", (data) => (shown += data));
+    await until("[Y/n/choose]");
+    child.stdin.write("\n");
+    await until("Allow them?");
+    child.stdin.write("\x03");
+    expect(await finished(child)).toMatchObject({ code: 1, stderr: expect.stringMatching(/^Error: Stopped/) });
+    expect(Object.values(connected()).filter(Boolean)).toHaveLength(3);
+    expect(existsSync(settings())).toBe(false);
   });
 
   it.each([["the first", "", 0], ["allowing the tools", "y\n", 3], ["copying memories", "y\nn\n", 3]])("stop when people stop at %s", async (_, text, count) => {

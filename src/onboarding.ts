@@ -187,7 +187,16 @@ async function connectAll(agents: Agent[], options: SetupOptions): Promise<{ con
 
 async function offerToAllowTools(options: SetupOptions): Promise<void> {
   if (options.allowTools === false) return;
-  if (options.yes && !options.allowTools) return console.log("  Claude Code can ask before it uses a tool. To allow all but deleting, add --allow-tools.");
+  if (options.yes && !options.allowTools) {
+    let isAllowed = false;
+    try {
+      isAllowed = areToolsAllowed();
+    } catch {
+      // only a hint depends on it
+    }
+    if (!isAllowed) console.log("  Claude Code can ask before it uses a tool. To allow all but deleting, add --allow-tools.");
+    return;
+  }
   if (areToolsAllowed()) return;
   if (!options.allowTools) {
     console.log(`\nClaude Code asks before it uses a new tool. Elefante can add these to the allowed ones in ${displayPath(claudeSettings())}:`);

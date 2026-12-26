@@ -25,37 +25,55 @@ export class StoppedError extends Error {
 export const isInteractive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 let terminal: Interface | null = null;
-let answers: AsyncIterator<string>;
-let isAsking = false;
 let isClosed = false;
+let waiting: ((line: string | null) => void) | null = null;
+/** Answers typed ahead. */
+const early: string[] = [];
 
 /** One reader for all questions, so answers typed ahead aren't lost. */
-function open(): Interface {
-  if (terminal) return terminal;
+function open(): void {
+  if (terminal) return;
   terminal = createInterface({ input: process.stdin, output: process.stdout });
-  answers = terminal[Symbol.asyncIterator]();
-  terminal.on("close", () => (isClosed = true));
-  terminal.on("SIGINT", () => {
-    if (!isAsking) process.exit(130); // as without a reader
-    terminal?.close();
+  const answer = (line: string | null) => {
+    const resolve = waiting;
+    waiting = null;
+    resolve?.(line);
+  };
+  terminal.on("line", (line) => {
+    if (waiting) answer(line);
+    else if (line.trim()) early.push(line); // Enter alone was not meant for a question that comes later
   });
-  return terminal;
+  terminal.on("close", () => {
+    isClosed = true;
+    answer(null);
+  });
+  terminal.on("SIGINT", () => {
+    if (waiting) return terminal?.close();
+    console.error(`\n${new StoppedError().message}`);
+    process.exit(130);
+  });
 }
 
 /** Call it when there are no more questions. The program doesn't end before that. */
 export function closeTerminal(): void {
-  terminal?.close();
+  if (!terminal) return;
+  terminal.close();
+  (process.stdin as { unref?: () => void }).unref?.(); // when it is a pipe that stays open
 }
 
 export async function ask(question: string): Promise<string> {
-  const reader = open();
-  isAsking = true;
-  reader.setPrompt(question);
-  if (isClosed) process.stdout.write(question); // answers typed ahead can still be there
-  else reader.prompt();
-  const { value, done } = await answers.next();
-  isAsking = false;
-  if (!done) return value.trim().toLowerCase();
+  open();
+  let line: string | null | undefined = early.shift();
+  if (line !== undefined) console.log(question + line);
+  else if (isClosed) line = null;
+  else {
+    terminal!.setPrompt(question);
+    line = await new Promise<string | null>((resolve) => {
+      waiting = resolve;
+      terminal!.prompt();
+    });
+  }
+  if (line !== null) return line.trim().toLowerCase();
   console.log();
   throw new StoppedError();
 }

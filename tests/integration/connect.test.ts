@@ -74,6 +74,17 @@ describe("elefante connect and disconnect", () => {
     expect(connected().claude.env).toEqual({ ELEFANTE_VAULT_DIR: join(root, "vault"), ELEFANTE_STATE_DIR: join(root, "state") });
   });
 
+  it("doesn't show the user's own variables when an agent's command fails", async () => {
+    installAgents(box, "codex");
+    delete box.env.ELEFANTE_VAULT_DIR;
+    mkdirSync(home(".codex"));
+    writeFileSync(home(".codex", "config.toml"), JSON.stringify({ servers: { elefante: { command: "npx", args: [], env: { TOKEN: "tok_secret" } } } }));
+    box.env.SILENT = "codex";
+    const result = await box.run("connect", "--yes");
+    expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining("ended with 3") });
+    expect(result.stdout + result.stderr).not.toContain("tok_secret");
+  });
+
   it("doesn't move an agent to another vault", async () => {
     installAgents(box, "claude");
     await box.run("setup", "--yes");

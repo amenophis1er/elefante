@@ -269,8 +269,10 @@ async function run(command: string, args: string[]): Promise<string> {
     const { stdout } = await exec(command, args, { cwd: homedir(), timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
     return stdout;
   } catch (err) {
-    const { stderr, message, killed } = err as { stderr?: string; message: string; killed?: boolean };
-    if (killed) throw new Error(`\`${command} ${args.slice(0, 2).join(" ")}\` didn't finish within a minute`);
-    throw new Error(`\`${command} ${args.slice(0, 2).join(" ")}\` failed: ${stderr?.trim() || message}`);
+    const { stderr, code, killed } = err as { stderr?: string; code?: string | number; killed?: boolean };
+    const name = `\`${command} ${args.slice(0, 2).join(" ")}\``;
+    if (killed) throw new Error(`${name} didn't finish within a minute`);
+    // Node's own message has the whole command, with the values of the user's variables
+    throw new Error(`${name} failed: ${stderr?.trim() || `it ended with ${code} and said nothing`}`);
   }
 }

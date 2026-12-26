@@ -74,7 +74,7 @@ function install(version: string): void {
   mkdirSync(VERSIONS_DIR, { recursive: true, mode: 0o700 });
   const temporary = mkdtempSync(join(VERSIONS_DIR, ".new-"));
   try {
-    copyPackage(PACKAGE, PACKAGE_DIR, [], temporary);
+    copyPackages(temporary);
     const target = join(VERSIONS_DIR, version);
     rmSync(target, { recursive: true, force: true }); // an incomplete one
     renameSync(temporary, target);
@@ -85,38 +85,49 @@ function install(version: string): void {
 
 interface Placed {
   folder: string;
-  /** The packages in its node_modules, and where each was copied from. */
-  packages: Map<string, string>;
+  source: string;
+  /** What is in its node_modules. */
+  packages: Map<string, Placed>;
 }
 
 /**
- * Copies a package and all it needs. They go in one node_modules, except for a second version of
- * something: that goes inside the package that needs it. `parents` are the folders where Node
- * would look, the outermost first.
+ * Copies this package and all it needs. They go in one node_modules, except for a second version
+ * of something: that goes inside the package that needs it.
  */
-function copyPackage(name: string, source: string, parents: Placed[], root: string): void {
-  if (parents.length === 0) parents = [{ folder: root, packages: new Map() }];
-  const place = parents[parents.length - 1];
-  const target = join(place.folder, "node_modules", name);
-  place.packages.set(name, source);
-  cpSync(source, target, { recursive: true, dereference: true, filter: (path) => path === source || basename(path) !== "node_modules" });
+function copyPackages(folder: string): void {
+  const root: Placed = { folder, source: "", packages: new Map() };
+  addDependencies([root, copyPackage(PACKAGE, PACKAGE_DIR, root)]);
+}
 
-  const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf-8"));
-  const needed = new Set(Object.keys(manifest.dependencies ?? {}));
-  const optional = Object.keys({ ...manifest.optionalDependencies, ...manifest.peerDependencies });
-  const own: Placed = { folder: target, packages: new Map() };
-  const visible = [...parents, own];
-  for (const dependency of new Set([...needed, ...optional])) {
-    const from = findPackage(dependency, source);
-    if (!from) {
-      if (needed.has(dependency) && !(dependency in (manifest.optionalDependencies ?? {}))) throw new Error(`Elefante is not completely installed: ${dependency} is missing. Install it again.`);
+function copyPackage(name: string, source: string, parent: Placed): Placed {
+  const folder = join(parent.folder, "node_modules", name);
+  cpSync(source, folder, { recursive: true, dereference: true, filter: (path) => path === source || basename(path) !== "node_modules" });
+  const placed = { folder, source, packages: new Map() };
+  parent.packages.set(name, placed);
+  return placed;
+}
+
+/** `chain` is the package, after the folders around it where Node also looks for what it needs. */
+function addDependencies(chain: Placed[]): void {
+  const own = chain[chain.length - 1];
+  const manifest = JSON.parse(readFileSync(join(own.source, "package.json"), "utf-8"));
+  const optional = Object.keys(manifest.optionalDependencies ?? {});
+  const required = Object.keys(manifest.dependencies ?? {}).filter((name) => !optional.includes(name));
+  const peers = Object.keys(manifest.peerDependencies ?? {}).filter((name) => !manifest.peerDependenciesMeta?.[name]?.optional);
+  const added: Placed[][] = [];
+  // All of them before what they need themselves, which has to see the same versions as before
+  for (const name of new Set([...required, ...optional, ...peers])) {
+    const source = findPackage(name, own.source);
+    if (!source) {
+      if (required.includes(name)) throw new Error(`Elefante is not completely installed: ${name} is missing. Install it again.`);
       continue;
     }
-    const current = [...visible].reverse().find(({ packages }) => packages.has(dependency))?.packages.get(dependency);
-    if (current === from) continue;
-    if (current) copyPackage(dependency, from, visible, root);
-    else copyPackage(dependency, from, visible.slice(0, 1), root);
+    const visible = [...chain].reverse().find(({ packages }) => packages.has(name))?.packages.get(name);
+    if (visible?.source === source) continue;
+    if (visible) added.push([...chain, copyPackage(name, source, own)]);
+    else added.push([chain[0], copyPackage(name, source, chain[0])]);
   }
+  added.forEach(addDependencies);
 }
 
 /** Where Node finds `name` for a file in `folder`. */

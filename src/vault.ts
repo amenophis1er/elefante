@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import type { VaultConfig } from "./types.js";
@@ -30,7 +31,12 @@ const GIT_OPTIONS = [
  * With those, saving a memory would commit the vault's files there.
  */
 function gitEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env, GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" }; // never wait for an editor
+  const env = {
+    ...process.env,
+    GIT_EDITOR: "true", // never wait for an editor
+    GIT_SEQUENCE_EDITOR: "true",
+    GIT_OPTIONAL_LOCKS: "0", // looking at the status must not get in the way of a commit
+  };
   for (const name of [
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_NAMESPACE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -40,13 +46,35 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-export async function git(args: string[]): Promise<string> {
-  const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
-    cwd: VAULT_DIR,
-    env: gitEnv(),
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  return stdout;
+/** These take Git's own lock before they change anything, so they can simply be tried again. */
+const REPEATABLE = ["add", "checkout", "commit", "rm"];
+
+export async function git(args: string[], timeoutMs = 0): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
+        cwd: VAULT_DIR,
+        env: gitEnv(),
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: timeoutMs,
+      });
+      return stdout;
+    } catch (err) {
+      const { stderr, killed } = err as { stderr?: string; killed?: boolean };
+      if (timeoutMs > 0 && killed) {
+        throw new Error(`The Git remote didn't answer within ${timeoutMs / 1000} seconds`);
+      }
+      // An editor or a terminal can be using the same repository
+      if (!REPEATABLE.includes(args[0]) || !/index\.lock': File exists/.test(stderr ?? "")) throw err;
+      if (attempt === 20) {
+        throw new Error(
+          "Another Git program is using the vault. If none is running, one was interrupted: " +
+            `delete ${join(VAULT_DIR, ".git", "index.lock")} and try again.`
+        );
+      }
+      await sleep(100);
+    }
+  }
 }
 
 /** For commands that answer yes or no with their exit code. */
@@ -170,7 +198,12 @@ export function readVaultFile(relativePath: string): string {
   return readFileSync(safeFilePath(relativePath), "utf-8");
 }
 
-export function writeVaultFile(relativePath: string, content: string): void {
+/** The exact content, whatever its encoding, or null when there is no such file. */
+export function readVaultBytes(relativePath: string): Buffer | null {
+  return vaultFileExists(relativePath) ? readFileSync(safeFilePath(relativePath)) : null;
+}
+
+export function writeVaultFile(relativePath: string, content: string | Buffer): void {
   const fullPath = safeFilePath(relativePath);
   mkdirSync(dirname(fullPath), { recursive: true });
   writeFileSync(fullPath, content);

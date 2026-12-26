@@ -9,7 +9,7 @@ import type {
   UpdateMemoryInput,
 } from "./types.js";
 import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
-import { deleteVaultFile, getConfig, readVaultFile, vaultFileExists, writeVaultFile } from "./vault.js";
+import { getConfig, readVaultFile, vaultFileExists } from "./vault.js";
 import { saveToVault } from "./sync.js";
 import { forgetAccess, keepAccess, readAccess, readAccessOf, recordAccess, recordChange } from "./local-state.js";
 import type { Access } from "./local-state.js";
@@ -89,11 +89,13 @@ export async function createMemory(input: CreateMemoryInput): Promise<Memory> {
   };
 
   await saveToVault(() => {
-    const path = memoryPath(memory.type, memory.id);
     const content = serializeMemory(memory);
-    writeVaultFile(path, content);
-    recordChange("create", memory, content);
-    return { result: memory, message: `remember: ${memory.name}`, files: [path] };
+    return {
+      result: memory,
+      message: `remember: ${memory.name}`,
+      files: { [memoryPath(memory.type, memory.id)]: content },
+      onSaved: () => recordChange("create", memory, content),
+    };
   });
   return memory;
 }
@@ -138,13 +140,15 @@ export async function updateMemory(input: UpdateMemoryInput): Promise<Memory | n
 
     const newPath = memoryPath(memory.type, input.id);
     const content = serializeMemory(memory);
-    keepAccess(memory.id, memory);
-    writeVaultFile(newPath, content);
-    // If the type changed, delete the old file, but only once the new one is written
-    if (newPath !== oldPath) deleteVaultFile(oldPath);
-    recordChange("update", memory, content);
-
-    return { result: memory, message: `update: ${memory.name}`, files: [...new Set([oldPath, newPath])] };
+    return {
+      result: memory,
+      message: `update: ${memory.name}`,
+      files: { [oldPath]: null, [newPath]: content }, // the same path unless the type changed
+      onSaved: () => {
+        keepAccess(memory.id, memory);
+        recordChange("update", memory, content);
+      },
+    };
   });
 }
 
@@ -153,10 +157,15 @@ export async function deleteMemory(id: string): Promise<boolean> {
     const file = findMemoryFile(id);
     if (!file) return null;
     const memory = parseMemoryFile(file.content, file.type, id);
-    deleteVaultFile(file.path);
-    recordChange("delete", memory, file.content);
-    forgetAccess(id);
-    return { result: true, message: `forget: ${memory.name}`, files: [file.path] };
+    return {
+      result: true,
+      message: `forget: ${memory.name}`,
+      files: { [file.path]: null },
+      onSaved: () => {
+        recordChange("delete", memory, file.content);
+        forgetAccess(id);
+      },
+    };
   });
   return deleted ?? false;
 }

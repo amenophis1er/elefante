@@ -11,6 +11,7 @@ import type { Memory } from "./types.js";
  * What this computer keeps for itself, outside the vault, so it is never synced:
  * - index.db: the search index. Rebuilt from the Markdown files whenever it is missing.
  * - state.db: access counters and the change log. These can't be rebuilt.
+ * - lock.db: always empty. See lock.ts.
  */
 
 const INDEX_VERSION = 1;
@@ -52,7 +53,7 @@ const STATE_SCHEMA = `
 type SqliteModule = typeof import("node:sqlite");
 let sqlite: SqliteModule | null = null;
 
-function loadSqlite(): SqliteModule {
+export function loadSqlite(): SqliteModule {
   if (sqlite) return sqlite;
   // Node 22 and 24 print an "experimental" warning, which would show up in every command
   const emitWarning = process.emitWarning;

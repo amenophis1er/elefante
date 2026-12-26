@@ -35,6 +35,7 @@ function gitEnv(): NodeJS.ProcessEnv {
     ...process.env,
     GIT_EDITOR: "true", // never wait for an editor
     GIT_SEQUENCE_EDITOR: "true",
+    LC_ALL: "C", // some of Git's messages are recognised, so not in the user's language
     GIT_OPTIONAL_LOCKS: "0", // looking at the status must not get in the way of a commit
   };
   for (const name of [
@@ -47,7 +48,7 @@ function gitEnv(): NodeJS.ProcessEnv {
 }
 
 /** These take Git's own lock before they change anything, so they can simply be tried again. */
-const REPEATABLE = ["add", "checkout", "commit", "rm"];
+const REPEATABLE = ["add", "checkout", "commit", "reset", "rm"];
 
 export async function git(args: string[], timeoutMs = 0): Promise<string> {
   for (let attempt = 1; ; attempt++) {

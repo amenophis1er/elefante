@@ -86,6 +86,21 @@ describe("several processes on one vault", () => {
   });
 });
 
+it("a remote that is slow to accept changes stops nobody from saving", async () => {
+  const remote = join(box.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", remote], { env: box.env });
+  await box.run("init", remote);
+  const started = join(box.root, "started");
+  writeFileSync(join(remote, "hooks/pre-receive"), `#!/bin/sh\ntouch '${started}'\nsleep 3\n`, { mode: 0o755 });
+
+  box.env.ELEFANTE_LOCK_WAIT_MS = "1000";
+  const first = add("First");
+  while (!existsSync(started)) await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(await add("Second")).toMatchObject({ code: 0, stderr: "" });
+  expect(await first).toMatchObject({ code: 0, stderr: "" });
+  expect(git("ls-remote", "origin", "refs/heads/main").split("\t")[0]).toBe(git("rev-parse", "HEAD").trim());
+});
+
 describe("a save that fails", () => {
   beforeEach(async () => {
     await box.run("init");
@@ -114,7 +129,23 @@ describe("a save that fails", () => {
     expect(files()).toHaveLength(2);
   });
 
+  it("in a later batch commit is not reported as a failed save", async () => {
+    const config = join(box.vault, ".elefante/config.yaml");
+    writeFileSync(config, `${readFileSync(config, "utf-8").replace(/^\s*commit_strategy:.*$/m, "  commit_strategy: batched")}`);
+    await box.run("sync");
+    const hook = join(box.vault, ".git/hooks/pre-commit");
+    mkdirSync(join(hook, ".."), { recursive: true });
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // Failing here would make an agent save it twice
+    expect(await add("Kept")).toMatchObject({ code: 0, stderr: expect.stringContaining("Saved, but not committed yet") });
+    rmSync(hook);
+    expect(await box.run("sync")).toMatchObject({ code: 0 });
+    expect(files()).toHaveLength(1);
+    expect(git("status", "--porcelain")).toBe("");
+  });
+
   it("waits for another Git program, and says so when it never finishes", async () => {
+    Object.assign(box.env, { LC_ALL: "fr_FR.UTF-8", LANGUAGE: "fr" }); // where Git has translations
     const lock = join(box.vault, ".git/index.lock");
     writeFileSync(lock, "");
     expect(await add("Lost")).toMatchObject({ code: 1, stderr: expect.stringContaining(`delete ${lock}`) });

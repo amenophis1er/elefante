@@ -19,12 +19,29 @@ export function inLine<T>(fn: () => Promise<T>): Promise<T> {
  * its own MCP server. SQLite holds the lock, on an empty database, because the operating
  * system then releases it when a process ends in any way. A lock file would stay behind.
  */
-export async function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+export function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+  const waitMs = Number(process.env.ELEFANTE_LOCK_WAIT_MS) || DEFAULT_WAIT_MS;
+  return withLockOn("lock.db", waitMs, fn, (seconds) =>
+    `The vault is busy: another Elefante process has been using it for ${seconds} seconds. ` +
+      "Nothing was changed. Try again in a moment."
+  );
+}
+
+/** One process at a time sends to the remote. The others can go on saving meanwhile. */
+export function withPushLock<T>(waitMs: number, fn: () => Promise<T>): Promise<T> {
+  return withLockOn("push.db", waitMs, fn, () => "Another Elefante process is still sending changes to the Git remote");
+}
+
+async function withLockOn<T>(
+  file: string,
+  waitMs: number,
+  fn: () => Promise<T>,
+  busy: (seconds: number) => string
+): Promise<T> {
   mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   // Opened each time, in case the folder was deleted and another process made a new one
-  const db = new (loadSqlite().DatabaseSync)(join(stateDir(), "lock.db"));
+  const db = new (loadSqlite().DatabaseSync)(join(stateDir(), file));
   try {
-    const waitMs = Number(process.env.ELEFANTE_LOCK_WAIT_MS) || DEFAULT_WAIT_MS;
     const deadline = Date.now() + waitMs;
     for (;;) {
       try {
@@ -32,12 +49,7 @@ export async function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
         break;
       } catch (err) {
         if (((err as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw err; // SQLITE_BUSY
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `The vault is busy: another Elefante process has been using it for ${Math.round(waitMs / 1000)} seconds. ` +
-              "Nothing was changed. Try again in a moment."
-          );
-        }
+        if (Date.now() >= deadline) throw new Error(busy(Math.round(waitMs / 1000)));
       }
       await sleep(10 + Math.random() * 40);
     }

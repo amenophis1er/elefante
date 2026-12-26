@@ -298,7 +298,10 @@ function parseLimit(value: string, fallback: number): number {
 
 try {
   await program.parseAsync();
-  await flushBatch(); // a batched save would otherwise wait for a timer that never fires
+  // A batched save would otherwise wait for a timer that never fires
+  await flushBatch().catch((err) => {
+    console.error(`Saved, but not committed yet. The next save or sync will do it. ${err instanceof Error ? err.message : err}`);
+  });
 } catch (err) {
   console.error(`Error: ${err instanceof Error ? err.message : err}`);
   process.exitCode = 1;

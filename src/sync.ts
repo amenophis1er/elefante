@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.js";
 import { keepAccess } from "./local-state.js";
-import { inLine, withVaultLock } from "./lock.js";
+import { inLine, withPushLock, withVaultLock } from "./lock.js";
 import type { SyncResult } from "./types.js";
 import {
   commit,
@@ -207,18 +207,18 @@ async function findRemote(branch: string): Promise<string | null> {
   return remotes.includes("origin") ? "origin" : remotes[0];
 }
 
-// Others wait for the lock meanwhile, so a remote that doesn't answer can't take forever.
-// Sending may be a lot, the first time.
-const FETCH_LIMIT_MS = 15_000;
-const PUSH_LIMIT_MS = 60_000;
+// A remote that doesn't answer can't take forever. Someone waits for a save, while a sync
+// may have a lot to bring in or send.
+const SAVE_LIMIT_MS = 15_000;
+const SYNC_LIMIT_MS = 60_000;
 
-const fetchFrom = (remote: string, limitMs?: number) => git(["fetch", "-q", remote], limitMs).then(() => {});
+const fetchFrom = (remote: string, limitMs: number) => git(["fetch", "-q", remote], limitMs).then(() => {});
 
 /**
  * Fetches without holding the lock, since that only adds to what Git knows about the remote.
  * Returns how it went, or null when it is better done under the lock.
  */
-async function fetchAhead(limitMs?: number): Promise<(() => Promise<void>) | null> {
+async function fetchAhead(limitMs: number): Promise<(() => Promise<void>) | null> {
   try {
     if (!usesGit() || isRebasing()) return null;
     const { branch } = await getGitStatus();
@@ -271,7 +271,7 @@ async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<Sy
     const remote = await findRemote(status.branch!);
     if (!remote) return { status: "ok", message: "No Git remote is set up, so there is nothing to sync with" };
     try {
-      await (fetched ? fetched() : fetchFrom(remote, FETCH_LIMIT_MS));
+      await (fetched ? fetched() : fetchFrom(remote, SAVE_LIMIT_MS));
     } catch (err) {
       return { status: "offline", message: messageOf(err) };
     }
@@ -316,31 +316,19 @@ async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<Sy
 
 // --- Push ---
 
-async function pushNow(): Promise<void> {
-  if (!usesGit()) return;
-  const { branch, ahead } = await getGitStatus();
-  if (branch === null || ahead === 0) return;
-  const remote = await findRemote(branch);
-  if (!remote) return;
-  await git(ahead === null ? ["push", "-q", "-u", remote, "HEAD"] : ["push", "-q"], PUSH_LIMIT_MS);
-}
-
-async function syncNow(fetched: (() => Promise<void>) | null): Promise<SyncResult> {
-  let result = await pullNow(fetched);
-  if (result.status !== "ok") return result;
-  try {
-    await pushNow();
-  } catch {
-    // Another device may have pushed in between
-    result = await pullNow();
-    if (result.status !== "ok") return result;
-    try {
-      await pushNow();
-    } catch (err) {
-      return { status: "offline", message: messageOf(err) };
-    }
-  }
-  return result;
+/** Call this without the vault's lock: a slow remote must not stop other processes from saving. */
+async function push(limitMs: number): Promise<void> {
+  const hasWork = async () => {
+    if (!usesGit()) return null;
+    const { branch, ahead } = await getGitStatus();
+    const remote = branch !== null && ahead !== 0 && (await findRemote(branch));
+    return remote ? { remote, isNew: ahead === null } : null;
+  };
+  if (!(await hasWork())) return;
+  await withPushLock(limitMs, async () => {
+    const work = await hasWork(); // the process that had the lock may have sent this too
+    if (work) await git(work.isNew ? ["push", "-q", "-u", work.remote, "HEAD"] : ["push", "-q"], limitMs);
+  });
 }
 
 // --- Batched commits ---
@@ -389,38 +377,42 @@ async function commitPending(): Promise<void> {
 
 // --- Public operations ---
 
-export function flushBatch(): Promise<void> {
-  return inLine(async () => {
+export async function flushBatch(): Promise<void> {
+  let committed = false;
+  await inLine(async () => {
     if (pendingFiles.size === 0) return;
-    await withVaultLock(async () => {
-      await commitPending();
-      await pushNow().catch(() => {}); // the background sync retries
-    });
+    await withVaultLock(commitPending);
+    committed = true;
   });
+  if (committed) await push(SAVE_LIMIT_MS).catch(() => {}); // the background sync retries
 }
 
-async function afterPending(fn: () => Promise<SyncResult>): Promise<SyncResult> {
-  try {
+/** Never throws: a vault that is busy or can't sync can still be read. */
+export async function pull(limitMs = SAVE_LIMIT_MS): Promise<SyncResult> {
+  const fetched = await fetchAhead(limitMs);
+  return withLock(async () => {
     await commitPending();
-  } catch (err) {
-    return { status: "error", message: messageOf(err) };
-  }
-  return fn();
-}
-
-async function lockedSync(fn: (fetched: (() => Promise<void>) | null) => Promise<SyncResult>): Promise<SyncResult> {
-  const fetched = await fetchAhead();
-  // A busy vault can still be read, so callers get a result, as for any other sync problem
-  return withLock(() => afterPending(() => fn(fetched))).catch((err) => ({ status: "error", message: messageOf(err) }));
-}
-
-export function pull(): Promise<SyncResult> {
-  return lockedSync(pullNow);
+    return pullNow(fetched);
+  }).catch((err) => ({ status: "error", message: messageOf(err) }));
 }
 
 /** Pull, then push. */
-export function sync(): Promise<SyncResult> {
-  return lockedSync(syncNow);
+export async function sync(): Promise<SyncResult> {
+  let result = await pull(SYNC_LIMIT_MS);
+  if (result.status !== "ok") return result;
+  try {
+    await push(SYNC_LIMIT_MS);
+  } catch {
+    // Another device may have pushed in between
+    result = await pull(SYNC_LIMIT_MS);
+    if (result.status !== "ok") return result;
+    try {
+      await push(SYNC_LIMIT_MS);
+    } catch (err) {
+      return { status: "offline", message: messageOf(err) };
+    }
+  }
+  return result;
 }
 
 export interface Save<T> {
@@ -459,21 +451,23 @@ function writeFiles(files: Save<unknown>["files"]): () => void {
  * commits it. When this throws, the vault is as it was before, so trying again is safe.
  * `prepare` returns null when there turned out to be nothing to save.
  */
-export function saveToVault<T>(
+export async function saveToVault<T>(
   prepare: () => Save<T> | null
 ): Promise<T | null> {
   const batching = () => pendingFiles.size > 0 && !batchFailed && !isRebasing();
-  return inLine(async () => {
-    const fetched = batching() ? null : await fetchAhead(FETCH_LIMIT_MS);
+  const { result, send } = await inLine(async () => {
+    const fetched = batching() ? null : await fetchAhead(SAVE_LIMIT_MS);
     return withVaultLock(() => saveNow(prepare, batching(), fetched));
   });
+  if (send) await push(SAVE_LIMIT_MS).catch(() => {}); // the next sync retries
+  return result;
 }
 
 async function saveNow<T>(
   prepare: () => Save<T> | null,
   batching: boolean,
   fetched: (() => Promise<void>) | null
-): Promise<T | null> {
+): Promise<{ result: T | null; send: boolean }> {
   let online = true;
   if (batching) {
     await requireHealthyGit();
@@ -487,7 +481,7 @@ async function saveNow<T>(
   }
 
   const save = prepare();
-  if (!save) return null;
+  if (!save) return { result: null, send: false };
   const paths = Object.keys(save.files);
   const batched = usesGit() && getConfig().sync.commit_strategy === "batched";
 
@@ -507,8 +501,6 @@ async function saveNow<T>(
     for (const path of paths) pendingFiles.add(path);
     pendingMessages.push(save.message);
     scheduleBatch();
-  } else if (online) {
-    await pushNow().catch(() => {}); // another device may have been faster: the next sync retries
   }
-  return save.result;
+  return { result: save.result, send: online && !batched };
 }

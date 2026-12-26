@@ -597,6 +597,7 @@ The file-per-memory design means that two agents writing **different** memories 
 Each agent session runs its own server, so several processes use the same vault. An implementation MUST let only one of them save or sync at a time:
 
 - A save holds a lock from before it reads the current files until its commit is made. A sync holds it while it changes files or commits.
+- Fetching and pushing SHOULD happen without that lock, so a slow remote stops nobody from saving. Here, a second lock (`push.db`) lets one process send at a time.
 - A process that can't get the lock within a time limit (30 seconds here, or `ELEFANTE_LOCK_WAIT_MS`) reports an error and changes nothing.
 - The lock MUST be released when its process ends, even in a crash. This implementation uses an SQLite lock on `lock.db` in the local state folder (Section 4), which the operating system releases.
 

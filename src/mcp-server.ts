@@ -271,8 +271,11 @@ export async function startMcpServer(): Promise<void> {
   const config = getConfig();
   const pollMs = Math.max(config.sync.poll_interval_s, 10) * 1000;
 
+  let syncing = false;
   const syncTimer = setInterval(() => {
-    sync().catch(() => {});
+    if (syncing) return; // the remote is slow
+    syncing = true;
+    sync().catch(() => {}).finally(() => (syncing = false));
   }, pollMs);
   // Only the connection keeps the server running, so it ends when the client is gone
   syncTimer.unref();

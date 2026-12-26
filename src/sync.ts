@@ -8,6 +8,7 @@ import { inLine, withPushLock, withVaultLock } from "./lock.js";
 import type { SyncResult } from "./types.js";
 import {
   commit,
+  connectionRecord,
   deleteVaultFile,
   explainGitError,
   findGitProblem,
@@ -293,6 +294,7 @@ async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<Sy
       }
     }
     if (!status.behind) {
+      rmSync(connectionRecord(), { force: true });
       return { status: "ok", message: "Already up to date" };
     }
 
@@ -316,6 +318,7 @@ async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<Sy
         };
       }
     }
+    rmSync(connectionRecord(), { force: true });
     await removeGeneratedIndex(); // a device still on v0.1 may have added it again
     return { status: "ok", message: "Pulled latest changes" };
   } catch (err) {

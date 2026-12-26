@@ -312,14 +312,30 @@ export async function findRemote(branch: string): Promise<string | null> {
   return remotes.includes("origin") ? "origin" : remotes[0];
 }
 
-function gitDirHas(name: string): boolean {
+function inGitDir(name: string): string {
   let dir = join(VAULT_DIR, ".git");
   try {
     dir = resolve(VAULT_DIR, readFileSync(dir, "utf-8").replace(/^gitdir: /, "").trim()); // a worktree
   } catch {
     // A folder, as usual
   }
-  return existsSync(join(dir, name));
+  return join(dir, name);
+}
+
+const gitDirHas = (name: string) => existsSync(inGitDir(name));
+
+/**
+ * What `elefante init` needs to undo a connection. It exists only until the first pull that works:
+ * from then on the vault and the repository share their history, and undoing would destroy it.
+ */
+export const connectionRecord = () => inGitDir("elefante-connecting.json");
+
+/** The vault's own last commit. During a rebase, HEAD is on the repository's side. */
+export function ownHead(): string {
+  for (const dir of ["rebase-merge", "rebase-apply"]) {
+    if (gitDirHas(`${dir}/orig-head`)) return readFileSync(inGitDir(`${dir}/orig-head`), "utf-8").trim();
+  }
+  return "HEAD";
 }
 
 export function isRebasing(): boolean {

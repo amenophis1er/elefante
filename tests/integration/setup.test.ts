@@ -288,6 +288,47 @@ exec '${real}' "$@"
     expect(readdirSync(join(box.root, "state"))).toHaveLength(1);
   });
 
+  it("can no longer undo a connection once a sync has worked", async () => {
+    await box.run("init");
+    await add("Local");
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*) [ -e '${bin}/used' ] && { echo "fatal: Could not resolve host: x" >&2; exit 128; }; touch '${bin}/used';; esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+    await box.run("init", remote);
+    box.env.PATH = path;
+    const record = join(box.vault, ".git/elefante-connecting.json");
+    const contents = readFileSync(record, "utf-8");
+    expect(await box.run("sync")).toMatchObject({ code: 0 });
+    expect(existsSync(record)).toBe(false);
+
+    // Combined with Git instead, a branch that Elefante doesn't know, or no branch at all
+    const head = git("rev-parse", "HEAD");
+    for (const change of [["branch", "-m", "work"], ["checkout", "-q", "--detach"]]) {
+      writeFileSync(record, contents);
+      git(...change);
+      await box.run("init", remote);
+      expect(git("rev-parse", "HEAD")).toBe(head);
+      expect(existsSync(record)).toBe(false);
+    }
+  });
+
+  it("leaves a connected vault alone when the record of its setup is damaged", async () => {
+    await box.run("init");
+    await box.run("init", remote);
+    const head = git("rev-parse", "HEAD");
+    for (const damaged of ["", "{", "{}", "null"]) {
+      writeFileSync(join(box.vault, ".git/elefante-connecting.json"), damaged);
+      expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+      expect(git("rev-parse", "HEAD")).toBe(head);
+    }
+  });
+
   it("lets two setups at once take turns", async () => {
     await box.run("init", remote);
     await add("Shared");
@@ -342,7 +383,7 @@ exec '${real}' "$@"
     inOther("push", "-q");
     git("fetch", "-q");
     // As if the record had been left behind
-    writeFileSync(join(box.vault, ".git/elefante-connecting.json"), JSON.stringify({ hadGit: false, branch: null, settings: null, newSettings: null }));
+    writeFileSync(join(box.vault, ".git/elefante-connecting.json"), JSON.stringify({ hadGit: false, renamed: null, settings: null, newSettings: null }));
     const first = git("rev-list", "--max-parents=0", "HEAD");
     expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
     expect(git("rev-list", "--max-parents=0", "HEAD")).toBe(first);

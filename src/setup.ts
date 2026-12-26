@@ -9,6 +9,7 @@ import { DEFAULT_VAULT_CONFIG, type SyncResult } from "./types.js";
 import {
   CONFIG_FILE,
   commit,
+  connectionRecord,
   deleteVaultFile,
   explainGitError,
   findRemote,
@@ -18,6 +19,7 @@ import {
   hideCredentials,
   isInitialized,
   isRebasing,
+  ownHead,
   readVaultFile,
   runGit,
   usesGit,
@@ -66,24 +68,19 @@ async function setUp(repoUrl?: string): Promise<SetupResult> {
   const result = await sync();
   if (isNewConnection && (result.status === "conflict" || result.status === "error")) {
     // Otherwise nothing could be saved until the user has repaired it with Git
-    await withVaultLock(undoConnection).catch((err) => {
+    const isUndone = await withVaultLock(undoConnection).catch((err) => {
       throw new Error(
         `The vault could not be connected, and is not back to what it was: ${explainGitError(err)}\n` +
           "Close other programs that use it, then run the same command again to repair it."
       );
     });
-    const reason = result.conflicts
-      ? `These files are not the same here and there: ${result.conflicts.join(", ")}. ` +
-        "Make them the same, or move the ones here out of the vault, then try again."
-      : result.message;
-    throw new Error(`The vault was not connected, and still works as before. ${reason}`);
-  }
-  if (isNewConnection) {
-    await withVaultLock(async () => {
-      // Nothing in an empty repository can conflict
-      const isEmpty = !(await git(["for-each-ref", "refs/remotes/origin"])).trim();
-      await (isEmpty ? forgetConnection() : forgetIfCombined());
-    });
+    if (isUndone) {
+      const reason = result.conflicts
+        ? `These files are not the same here and there: ${result.conflicts.join(", ")}. ` +
+          "Make them the same, or move the ones here out of the vault, then try again."
+        : result.message;
+      throw new Error(`The vault was not connected, and still works as before. ${reason}`);
+    }
   }
   return { created, sync: result };
 }
@@ -160,38 +157,39 @@ async function emptyRepositoryBranch(url: string): Promise<string | undefined> {
 /** What the vault was before it was connected. In a file, so that an interrupted setup can be undone too. */
 interface Before {
   hadGit: boolean;
-  /** What the vault's branch was called, if it had to change. */
-  branch: string | null;
+  /** Set when the vault's branch had to be renamed. */
+  renamed: { from: string; to: string } | null;
   settings: string | null;
   /** The repository's settings, if they replaced those. */
   newSettings: string | null;
 }
 
-/** In Git's own folder, where nothing syncs it. */
-async function beforeFile(): Promise<string> {
-  return resolve(VAULT_DIR, (await git(["rev-parse", "--git-path", "elefante-connecting.json"])).trim());
+function remember(before: Before): void {
+  const file = connectionRecord();
+  writeFileSync(`${file}.new`, JSON.stringify(before));
+  renameSync(`${file}.new`, file); // never half-written
 }
 
-async function remember(before: Before): Promise<void> {
-  writeFileSync(await beforeFile(), JSON.stringify(before));
+/** Null when there is nothing to undo, or no way to know what. */
+function readRecord(): Before | null {
+  try {
+    const before = JSON.parse(readFileSync(connectionRecord(), "utf-8")) as Before | null;
+    return typeof before?.hadGit === "boolean" ? before : null;
+  } catch {
+    return null;
+  }
 }
 
-async function forgetConnection(): Promise<void> {
-  rmSync(await beforeFile(), { force: true });
-}
-
-/** Makes the vault what it was before `connect`. Call it with the vault's lock. */
-async function undoConnection(): Promise<void> {
-  if (!usesGit()) return;
-  const file = await beforeFile();
-  if (!existsSync(file)) return;
-  const before = JSON.parse(readFileSync(file, "utf-8")) as Before;
+/** Makes the vault what it was before `connect`. Call it with the vault's lock. Returns false if there was nothing to undo. */
+async function undoConnection(): Promise<boolean> {
+  const before = readRecord();
+  if (!before) return false;
   // First, and if it fails nothing else happens: only Git knows what the files were
   if (isRebasing()) await git(["rebase", "--abort"]);
   if (before.hadGit) {
     await git(["remote", "remove", "origin"]).catch(() => {}); // it may not have come that far
-    if (before.branch) await git(["branch", "-m", before.branch]);
-    rmSync(file);
+    if (before.renamed && (await getGitStatus()).branch === before.renamed.to) await git(["branch", "-m", before.renamed.from]);
+    rmSync(connectionRecord());
   } else {
     // Unless somebody changed them since
     if (before.newSettings !== null && vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) === before.newSettings) {
@@ -201,25 +199,24 @@ async function undoConnection(): Promise<void> {
     rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
     createStructure();
   }
-}
-
-/** Returns false while the vault and the repository could still turn out to conflict. */
-async function forgetIfCombined(): Promise<boolean> {
-  const file = await beforeFile();
-  if (!existsSync(file)) return true;
-  const { hadGit } = JSON.parse(readFileSync(file, "utf-8")) as Before;
-  const { branch } = await getGitStatus();
-  const theirs = `refs/remotes/origin/${branch}`;
-  // A history that started here has nothing in common with the repository's until they are combined.
-  // After that, being behind is normal, and undoing would throw away real history.
-  const isCombined = await gitSucceeds(hadGit ? ["merge-base", "--is-ancestor", theirs, "HEAD"] : ["merge-base", theirs, "HEAD"]);
-  if (isCombined) await forgetConnection();
-  return isCombined;
+  return true;
 }
 
 /** An earlier attempt that never got to combine the two would otherwise count as connected. */
 async function undoInterruptedConnection(): Promise<void> {
-  if (usesGit() && !(await forgetIfCombined())) await undoConnection();
+  const before = readRecord();
+  if (before && !(await isCombined(before))) await undoConnection();
+  else rmSync(connectionRecord(), { force: true });
+}
+
+/** Whether the user combined the vault and the repository with Git. After a sync, the record is gone. */
+async function isCombined({ hadGit }: Before): Promise<boolean> {
+  const theirs = (await git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin"])).split("\n").filter(Boolean);
+  for (const ref of theirs) {
+    // A history that started here has nothing in common with the repository's until then
+    if (await gitSucceeds(["merge-base", ...(hadGit ? ["--is-ancestor"] : []), ref, ownHead()])) return true;
+  }
+  return false;
 }
 
 /** Throws when the vault already syncs with something else. */
@@ -237,7 +234,7 @@ async function isConnectedTo(url: string): Promise<boolean> {
 
 /** Connects the vault that is already here to `url`. Returns false when it already was. */
 async function connect(url: string): Promise<boolean> {
-  await withVaultLock(undoInterruptedConnection);
+  if (usesGit()) await withVaultLock(undoInterruptedConnection);
   if (await isConnectedTo(url)) return false;
   // Checked before anything changes, so a wrong URL doesn't stay in the vault
   const heads = await git(["ls-remote", "--symref", "--", url, "HEAD"]).catch((err) => {
@@ -251,17 +248,17 @@ async function connect(url: string): Promise<boolean> {
     const hadGit = usesGit();
     const settings = vaultFileExists(CONFIG_FILE) ? readVaultFile(CONFIG_FILE) : null;
     if (!hadGit) await git(["init", "-q", `--initial-branch=${branch ?? "main"}`]);
-    const before: Before = { hadGit, branch: null, settings, newSettings: null };
-    await remember(before);
+    const before: Before = { hadGit, renamed: null, settings, newSettings: null };
+    remember(before);
     try {
-      if (hadGit) await useBranch(branch, (oldName) => remember({ ...before, branch: oldName }));
+      if (hadGit) await useBranch(branch, (from, to) => remember({ ...before, renamed: { from, to } }));
       await git(["remote", "add", "origin", "--", url]);
       await git(["fetch", "-q", "origin"], 60_000);
       if (!hadGit) {
         // Settings that nobody changed here give way to those of the repository
         const theirs = await git(["show", `refs/remotes/origin/${branch}:${CONFIG_FILE}`]).catch(() => null);
         if (theirs !== null && !hasOwnSettings()) {
-          await remember({ ...before, newSettings: theirs });
+          remember({ ...before, newSettings: theirs });
           writeVaultFile(CONFIG_FILE, theirs);
         }
         await commitStructure();
@@ -278,7 +275,7 @@ async function connect(url: string): Promise<boolean> {
  * Renames the vault's branch to the repository's. Under another name, both would sync without
  * ever seeing each other's memories.
  */
-async function useBranch(theirs: string | undefined, beforeRename: (oldName: string) => Promise<void>): Promise<void> {
+async function useBranch(theirs: string | undefined, beforeRename: (from: string, to: string) => void): Promise<void> {
   const { branch } = await getGitStatus();
   if (!theirs || !branch || branch === theirs) return;
   if (await gitSucceeds(["rev-parse", "--verify", "-q", `refs/heads/${theirs}`])) {
@@ -287,7 +284,7 @@ async function useBranch(theirs: string | undefined, beforeRename: (oldName: str
         `Run \`git switch ${theirs}\` in ${VAULT_DIR}, or delete that branch, then try again.`
     );
   }
-  await beforeRename(branch);
+  beforeRename(branch, theirs);
   await git(["branch", "-m", theirs]);
 }
 

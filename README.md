@@ -221,15 +221,9 @@ Four types. Intentionally constrained — a small taxonomy forces good classific
 
 ## Authentication
 
-A local vault needs no account. For sync, Elefante doesn't reinvent auth. It uses whatever Git credentials you already have.
+A local vault needs no account. For sync, Elefante doesn't reinvent auth. It uses whatever Git credentials you already have: SSH keys, macOS Keychain or a credential helper.
 
-**Resolution order:**
-1. Local git credentials (SSH keys, macOS Keychain, credential helpers)
-2. `gh auth token` (if GitHub CLI is installed)
-3. `ELEFANTE_GITHUB_TOKEN` environment variable
-4. `~/.elefante/config.json` token field
-
-If `git` or `gh` is authenticated, Elefante works with zero config.
+If `git clone` works for your repository, Elefante does too. With the GitHub CLI, `gh auth login` followed by `gh auth setup-git` is enough.
 
 ## CLI Reference
 
@@ -244,6 +238,8 @@ elefante delete <id>           Delete a memory
 elefante sync                  Pull and push changes
 elefante reindex               Rebuild the local search index
 elefante log [id] [--json]     Show or back up the changes made on this computer
+elefante import --from claude  Import the memories that Claude Code keeps itself
+elefante serve                 Open the web dashboard
 elefante mcp                   Start MCP stdio server
 ```
 

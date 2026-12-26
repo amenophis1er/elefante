@@ -331,7 +331,7 @@ The mode is configurable in `.elefante/config.yaml`:
 sync:
   commit_strategy: "immediate"  # or "batched"
   batch_window_ms: 5000         # only used in batched mode
-  push_strategy: "async"        # "async" (non-blocking) or "on-idle" (push when no writes for 10s)
+  push_strategy: "async"        # planned, has no effect yet: "async" or "on-idle" (push when no writes for 10s)
 ```
 
 **Rationale:** Git history is one of Elefante's core value propositions. One-commit-per-memory gives the cleanest history (`git log` shows exactly when each memory was created/changed). Batching trades auditability for performance. The default favors auditability because that's the value proposition; users with chatty agents can opt into batching.
@@ -412,7 +412,7 @@ Elefante does not implement its own authentication layer. It delegates entirely 
 
 ### 6.1 Resolution Order
 
-The MCP server resolves credentials in this order:
+The MCP server resolves credentials in this order. The reference implementation only uses the first today. The others are planned, for access without a local clone:
 
 1. **Local Git credentials.** If a local clone exists at `~/.elefante/vault/`, all Git operations use whatever credential helper the system has configured (SSH agent, macOS Keychain, `git-credential-manager`, etc.). This is the default and preferred path.
 
@@ -693,19 +693,31 @@ The `elefante` CLI is the primary user-facing interface for vault management.
 ```
 elefante init [repo-url]       Create a vault in ~/.elefante/vault/, complete one, or add sync to it
 elefante status                Show vault status (sync state, memory count)
-elefante list [--type TYPE]    List memories
-elefante search <query>        Search memories
+elefante list [--type TYPE] [--profile P] [--sort S] [--limit N]    List memories
+elefante search <query> [--type TYPE] [--profile P] [--limit N]     Search memories
 elefante read <id>             Read a specific memory
-elefante add                   Interactively create a memory
-elefante edit <id>             Open memory in $EDITOR
+elefante add --name N --type T --body B [--description D] [--profile P] [--tags a,b]
+                               Create a memory
 elefante delete <id>           Delete a memory
 elefante sync                  Pull remote changes, push local changes
 elefante reindex               Rebuild the local search index
 elefante log [id] [--json]     Show or back up the local change log
+elefante import --from claude [--dry-run] [--type TYPE] [--global]
+                               Import the memories that Claude Code keeps itself
+elefante serve [--port N] [--no-open]
+                               Start the web dashboard
 elefante mcp                   Start MCP stdio server (used by agents)
+```
+
+**Planned.** These do not exist yet:
+
+```
+elefante add                   Without options, ask for each field
+elefante edit <id>             Open memory in $EDITOR
 elefante mcp --sse             Start MCP SSE server (for remote agents)
 elefante export [--format json|md]  Export all memories
 elefante doctor                Diagnose vault health (auth, sync, index)
+elefante audit                 Flag suspicious memory content (Section 13.2)
 ```
 
 ---
@@ -870,20 +882,23 @@ The following are explicitly out of scope for v0.1 but are anticipated for futur
 
 ## Appendix A: Reference Implementation
 
-The reference implementation is the `elefante` npm package:
+The reference implementation is the `elefante-mcp` npm package. It installs the `elefante` command. The npm package named `elefante` is an unrelated project.
 
 ```bash
 # Install
-npm install -g elefante
+npm install -g elefante-mcp
 
-# Initialize vault
+# Create a vault on this computer
+elefante init
+
+# Or one that syncs with a private Git repository
 elefante init git@github.com:username/elefante-vault.git
 
 # Start MCP server (for agents)
 elefante mcp
 
 # Or use directly via npx
-npx elefante mcp
+npx -y elefante-mcp mcp
 ```
 
 MCP configuration for agents:
@@ -893,10 +908,7 @@ MCP configuration for agents:
   "mcpServers": {
     "elefante": {
       "command": "npx",
-      "args": ["-y", "elefante", "mcp"],
-      "env": {
-        "ELEFANTE_REPO": "username/elefante-vault"
-      }
+      "args": ["-y", "elefante-mcp", "mcp"]
     }
   }
 }

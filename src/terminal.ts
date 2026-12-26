@@ -6,9 +6,12 @@ export function displayPath(path: string): string {
   return path.startsWith(homedir() + sep) ? `~${path.slice(homedir().length)}` : path;
 }
 
-/** What people type to run Elefante. After `npx elefante-mcp setup` there is no `elefante` command. */
+/**
+ * What people type to run Elefante. After `npx elefante-mcp@latest setup` there is no `elefante`
+ * command. Without `@latest`, npx would install a second copy, and keep using it when it is old.
+ */
 export function commandName(): string {
-  return process.env.npm_command === "exec" ? "npx elefante-mcp" : "elefante";
+  return process.env.npm_command === "exec" ? "npx elefante-mcp@latest" : "elefante";
 }
 
 export function joinNames(names: string[]): string {

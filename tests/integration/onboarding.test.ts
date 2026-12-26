@@ -104,7 +104,7 @@ describe("elefante setup", () => {
     // Nothing left to copy, but not everything is there
     expect(await box.run("setup", "--yes", "--import")).toMatchObject({ code: 0, stdout: expect.stringContaining("and 1 left out") });
     writeFileSync(join(folder, "c.md"), "---\nname: [\n---\nBroken.\n");
-    expect(await box.run("setup", "--yes", "--import")).toMatchObject({ code: 1, stdout: expect.stringContaining("and 2 left out") });
+    expect(await box.run("setup", "--yes", "--import")).toMatchObject({ code: 1, stdout: expect.stringContaining("and 2 left out"), stderr: expect.stringContaining("1 of the memories left out has an error") });
   });
 });
 

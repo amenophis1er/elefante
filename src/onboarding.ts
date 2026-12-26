@@ -217,7 +217,7 @@ async function offerImport(options: SetupOptions): Promise<boolean> {
     if (found.imported === 0) {
       const left = found.flagged + found.errors;
       if (options.import) console.log(left > 0 ? `- No memories were copied from Claude Code, and ${left} left out. ${why}` : "- Claude Code has no memories that are not in your vault yet");
-      return !options.import || found.errors === 0;
+      return !options.import || reportUnreadable(found.errors);
     }
     if (!options.import) {
       const count = found.imported;
@@ -232,12 +232,17 @@ async function offerImport(options: SetupOptions): Promise<boolean> {
     done(`${result.imported} ${result.imported === 1 ? "memory" : "memories"} copied from Claude Code`);
     const left = result.flagged + result.errors;
     if (left > 0) console.log(`  ${left} left out. ${why}`);
-    return result.errors === 0;
+    return reportUnreadable(result.errors);
   } catch (err) {
     if (err instanceof StoppedError) throw err;
     failed(`The memories of Claude Code were not all copied: ${reason(err)}`);
     return false;
   }
+}
+
+function reportUnreadable(count: number): boolean {
+  if (count > 0) failed(`${count} of the memories left out ${count === 1 ? "has an error" : "have errors"}`);
+  return count === 0;
 }
 
 function printNextSteps(connected: Agent[]): void {

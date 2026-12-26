@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installAgents } from "../helpers/agents.js";
@@ -64,6 +65,15 @@ describe("elefante connect and disconnect", () => {
     expect(statSync(backups).mode & 0o077).toBe(0);
   });
 
+  it("saves full paths, because agents start in other folders", async () => {
+    installAgents(box, "claude");
+    box.env.ELEFANTE_VAULT_DIR = "vault";
+    box.env.ELEFANTE_STATE_DIR = "state";
+    await box.run("setup", "--yes");
+    const root = realpathSync(box.root);
+    expect(connected().claude.env).toEqual({ ELEFANTE_VAULT_DIR: join(root, "vault"), ELEFANTE_STATE_DIR: join(root, "state") });
+  });
+
   it("doesn't move an agent to another vault", async () => {
     installAgents(box, "claude");
     await box.run("setup", "--yes");
@@ -122,6 +132,20 @@ describe("elefante doctor", () => {
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(result.stdout).toMatch(/✓ Claude Code is connected[\s\S]+✓ Codex is connected[\s\S]+No problems found/);
     expect((await box.run("log")).stdout).toContain("No changes recorded");
+  });
+
+  it("doesn't sync the vault", async () => {
+    installAgents(box, "claude");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: box.root, env: box.env, encoding: "utf-8", stdio: "pipe" });
+    git("init", "-q", "--bare", "remote.git");
+    await box.run("init", join(box.root, "remote.git"));
+    await box.run("connect", "--yes");
+    writeFileSync(join(box.vault, "memories/user/mem_byhand.md"), "---\nname: By hand\n---\nText\n");
+    const state = () => git("-C", box.vault, "log", "--all", "--format=%H") + git("-C", box.vault, "status", "--porcelain", "-uall");
+    const before = state();
+    expect(before).toContain("mem_byhand.md");
+    expect(await box.run("doctor")).toMatchObject({ code: 0, stdout: expect.stringContaining("Syncs with") });
+    expect(state()).toBe(before);
   });
 
   it("says what is wrong and how to fix it", async () => {

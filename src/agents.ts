@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { VAULT_DIR } from "./auth.js";
 import { LAUNCHER, nodePath } from "./local-copy.js";
@@ -121,7 +121,7 @@ export function findAgent(id: string): Agent {
 export function wantedConnection(): Connection {
   const env: Record<string, string> = {};
   if (process.env.ELEFANTE_VAULT_DIR) env.ELEFANTE_VAULT_DIR = VAULT_DIR; // the full path
-  if (process.env.ELEFANTE_STATE_DIR) env.ELEFANTE_STATE_DIR = process.env.ELEFANTE_STATE_DIR;
+  if (process.env.ELEFANTE_STATE_DIR) env.ELEFANTE_STATE_DIR = resolve(process.env.ELEFANTE_STATE_DIR);
   return { command: nodePath(), args: [LAUNCHER, "mcp"], env };
 }
 
@@ -132,7 +132,7 @@ export function isSame(a: Connection, b: Connection): boolean {
 
 /** For agents that people connect themselves. */
 export function manualSettings(): string {
-  const { command, args, env } = process.platform === "win32" ? { command: "npx", args: ["-y", "elefante-mcp", "mcp"], env: {} } : wantedConnection();
+  const { command, args, env } = { ...wantedConnection(), ...(process.platform === "win32" ? { command: "npx", args: ["-y", "elefante-mcp", "mcp"] } : {}) };
   return JSON.stringify({ mcpServers: { [SERVER]: { command, args, ...(Object.keys(env).length > 0 ? { env } : {}) } } }, null, 2);
 }
 

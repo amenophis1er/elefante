@@ -55,14 +55,15 @@ function noVaultMessage(): string {
 
 export async function startMcpServer(): Promise<void> {
   const hasVault = isInitialized();
-  if (hasVault) {
+  const syncs = !process.env.ELEFANTE_NO_SYNC; // `doctor` only looks
+  if (hasVault && syncs) {
     // Agents give up on a server that takes long to start (Codex after 10 seconds). Then the
     // sync goes on in the background, and the agent starts with the memories that are here.
     const pulled = pull().then((result) => {
       if (result.status !== "ok") console.error(`Elefante could not sync: ${result.message}`);
     });
     await Promise.race([pulled, sleep(START_WAIT_MS, undefined, { ref: false })]);
-  } else {
+  } else if (!hasVault) {
     console.error("Elefante has no vault yet. Run `elefante init`.");
   }
 
@@ -325,7 +326,7 @@ export async function startMcpServer(): Promise<void> {
 
   let syncing = false;
   const syncTimer = setInterval(() => {
-    if (syncing || !isInitialized()) return; // the remote can be slow
+    if (!syncs || syncing || !isInitialized()) return; // the remote can be slow
     syncing = true;
     sync().catch(() => {}).finally(() => (syncing = false));
   }, pollMs);

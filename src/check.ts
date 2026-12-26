@@ -42,7 +42,7 @@ async function withServer<T>(connection: Connection, extraEnv: Record<string, st
 
 /** Whether an agent with this connection can use the vault. Changes nothing. */
 export async function checkConnection(connection: Connection): Promise<void> {
-  await withServer(connection, {}, (call) => call("memory_list", { limit: 1, profile: "all" }));
+  await withServer(connection, { ELEFANTE_NO_SYNC: "1" }, (call) => call("memory_list", { limit: 1, profile: "all" }));
 }
 
 /**

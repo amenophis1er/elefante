@@ -5,7 +5,6 @@ import { VAULT_DIR } from "./auth.js";
 import { checkConnection, checkSharing } from "./check.js";
 import { importClaudeMemories } from "./import-claude.js";
 import { LAUNCHER, installLocalCopy, runningVersion } from "./local-copy.js";
-import { withSetupLock } from "./lock.js";
 import { init } from "./setup.js";
 import { flushBatch } from "./sync.js";
 import { StoppedError, ask, commandName, confirm, displayPath, isInteractive, joinNames } from "./terminal.js";
@@ -130,7 +129,7 @@ async function choose(agents: Agent[], verb: string): Promise<Agent[]> {
 }
 
 async function installCopy(): Promise<void> {
-  const version = await withSetupLock(async () => installLocalCopy());
+  const version = await installLocalCopy();
   if (version === "source") return done("Your agents use this copy of the source code");
   done(`Elefante ${version} is installed for your agents`);
   if (version !== runningVersion()) {

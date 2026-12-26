@@ -1,7 +1,8 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { withInstallLock } from "./lock.js";
 
 const PACKAGE = "elefante-mcp";
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -45,7 +46,11 @@ function isNewer(a: string, b: string): boolean {
  * connection, and it reads npm's settings from the project the agent works in, which can be
  * anybody's. Returns the version that agents start from now on.
  */
-export function installLocalCopy(): string {
+export function installLocalCopy(): Promise<string> {
+  return withInstallLock(APP_DIR, async () => update());
+}
+
+function update(): string {
   const version = runningVersion();
   if (basename(dirname(PACKAGE_DIR)) !== "node_modules") {
     writeLauncher(pathToFileURL(join(PACKAGE_DIR, "dist", "cli.js")).href);
@@ -59,10 +64,7 @@ export function installLocalCopy(): string {
   writeLauncher(`./versions/${version}/node_modules/${PACKAGE}/dist/cli.js`);
   // A server that is still running can need the files of the one before
   for (const name of readdirSync(VERSIONS_DIR)) {
-    if (name === version || name === installed) continue;
-    const path = join(VERSIONS_DIR, name);
-    // Another setup can be working in a new one
-    if (!name.startsWith(".new-") || Date.now() - statSync(path).mtimeMs > 3_600_000) rmSync(path, { recursive: true, force: true });
+    if (name !== version && name !== installed) rmSync(join(VERSIONS_DIR, name), { recursive: true, force: true });
   }
   return version;
 }

@@ -150,7 +150,8 @@ export async function connect(agent: Agent): Promise<boolean> {
   }
   const wanted = wantedConnection();
   backUp(agent.settingsFile());
-  await agent.add({ ...wanted, env: { ...current?.env, ...wanted.env } });
+  const { ELEFANTE_VAULT_DIR, ELEFANTE_STATE_DIR, ...own } = current?.env ?? {};
+  await agent.add({ ...wanted, env: { ...own, ...wanted.env } });
   const now = await agent.read();
   if (!now || !isWanted(now)) throw new Error(`its settings didn't change as expected. See ${agent.settingsFile()}`);
   return true;

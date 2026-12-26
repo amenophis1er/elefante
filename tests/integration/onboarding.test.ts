@@ -181,10 +181,13 @@ describe("the copy that agents start", () => {
     expect(versions()).toEqual(["7.0.0"]);
   });
 
-  it("can be installed by two setups at once", async () => {
+  it("can be installed by several setups at once, for different vaults", async () => {
     installAgents(box);
     const cli = installPackage(box, "7.0.0");
-    const results = await Promise.all([setup(cli), setup(cli), setup(cli)]);
+    const results = await Promise.all(["one", "two", "three"].map((name) => {
+      box.env.ELEFANTE_VAULT_DIR = join(box.root, name); // each program gets its own copy of these
+      return setup(cli);
+    }));
     for (const result of results) expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(await started()).toBe("7.0.0");
     expect(versions()).toEqual(["7.0.0"]);

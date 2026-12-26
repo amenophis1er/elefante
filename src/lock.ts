@@ -46,15 +46,21 @@ export function withSetupLock<T>(fn: () => Promise<T>): Promise<T> {
   );
 }
 
+/** One installation at a time in `folder`, which all vaults of a user share. */
+export function withInstallLock<T>(folder: string, fn: () => Promise<T>): Promise<T> {
+  return withLockOn("install.db", 120_000, fn, () => new Error("Another setup is still installing Elefante for your agents. Try again when it is done."), folder);
+}
+
 async function withLockOn<T>(
   file: string,
   waitMs: number,
   fn: () => Promise<T>,
-  busy: (seconds: number) => Error
+  busy: (seconds: number) => Error,
+  folder = stateDir()
 ): Promise<T> {
-  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
   // Opened each time, in case the folder was deleted and another process made a new one
-  const db = new (loadSqlite().DatabaseSync)(join(stateDir(), file));
+  const db = new (loadSqlite().DatabaseSync)(join(folder, file));
   try {
     const deadline = Date.now() + waitMs;
     for (;;) {

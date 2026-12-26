@@ -84,6 +84,15 @@ describe("elefante connect and disconnect", () => {
     expect(await box.run("doctor")).toMatchObject({ code: 1, stdout: expect.stringMatching(/uses another vault[\s\S]+disconnect claude/) });
   });
 
+  it("forgets a state folder that is no longer set", async () => {
+    installAgents(box, "claude");
+    await box.run("setup", "--yes");
+    expect(connected().claude.env).toHaveProperty("ELEFANTE_STATE_DIR");
+    delete box.env.ELEFANTE_STATE_DIR;
+    expect(await box.run("setup", "--yes")).toMatchObject({ code: 0, stderr: "" });
+    expect(connected().claude.env).toEqual({ ELEFANTE_VAULT_DIR: box.vault });
+  });
+
   it("takes the default vault for the same, named or not", async () => {
     installAgents(box, "claude");
     box.env.ELEFANTE_VAULT_DIR = home(".elefante", "vault");

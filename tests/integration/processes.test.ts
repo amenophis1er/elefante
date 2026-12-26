@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, inject, it } from "vitest";
 import { createSandbox, finished } from "../helpers/cli.js";
 
 let box: ReturnType<typeof createSandbox>;
@@ -99,6 +100,58 @@ it("a remote that is slow to accept changes stops nobody from saving", async () 
   expect(await add("Second")).toMatchObject({ code: 0, stderr: "" });
   expect(await first).toMatchObject({ code: 0, stderr: "" });
   expect(git("ls-remote", "origin", "refs/heads/main").split("\t")[0]).toBe(git("rev-parse", "HEAD").trim());
+});
+
+describe("the index, used by several processes", () => {
+  const write = (n: number, text: string) =>
+    writeFileSync(join(box.vault, `memories/user/mem_${n}.md`), `---\nname: N${n}\nupdated_at: 2026-01-01\n---\n${text}\n`);
+
+  it("is built once when they all open it for the first time", async () => {
+    await box.run("init");
+    for (const n of numbers(100)) write(n, `shared word${n}`);
+    for (const _ of numbers(5)) {
+      rmSync(join(box.root, "state"), { recursive: true, force: true });
+      const results = await Promise.all(numbers(4).map((n) => box.run("search", `word${n}`)));
+      for (const [i, result] of results.entries()) {
+        expect(result).toMatchObject({ code: 0, stderr: "", stdout: expect.stringContaining(`N${i + 1} (`) });
+      }
+    }
+  });
+
+  it("gives the right memory while another process changes it", async () => {
+    await box.run("init");
+    for (const n of numbers(200)) write(n, `zebra${n} giraffe`);
+    // Memories 1 to 100 keep changing, so their rows are removed and added all the time
+    const script = (body: string) => `
+      const { utimesSync } = require("node:fs");
+      const pick = () => 1 + Math.floor(Math.random() * 100);
+      (async () => {
+        const { search, listMemories, rebuildIndex } = await import(${JSON.stringify(pathToFileURL(join(inject("cliPath"), "../indexer.js")).href)});
+        const end = Date.now() + 3000;
+        ${body}
+      })();`;
+    const run = (body: string) => finished(box.startNode("-e", script(body)));
+    const [writer, ...readers] = await Promise.all([
+      run(`for (let i = 0; Date.now() < end; i++) {
+        if (i % 5 === 0) await rebuildIndex();
+        for (let k = 0; k < 20; k++) utimesSync(process.env.ELEFANTE_VAULT_DIR + "/memories/user/mem_" + pick() + ".md", new Date(), new Date());
+        listMemories();
+      }`),
+      ...numbers(2).map(() => run(`let searches = 0, wrong = 0;
+        while (Date.now() < end) {
+          const n = 100 + pick();
+          const [first] = await search("zebra" + n, undefined, 1);
+          searches++;
+          if (first?.memory.id !== "mem_" + n) wrong++;
+        }
+        console.log(JSON.stringify({ enough: searches > 20, wrong }));`)),
+    ]);
+    expect(writer).toMatchObject({ code: 0, stderr: "" });
+    for (const reader of readers) {
+      expect(reader).toMatchObject({ code: 0, stderr: "" });
+      expect(JSON.parse(reader.stdout)).toEqual({ enough: true, wrong: 0 });
+    }
+  });
 });
 
 describe("a save that fails", () => {

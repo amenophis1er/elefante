@@ -15,13 +15,13 @@ import {
   readVaultFile,
   deleteVaultFile,
   vaultFileExists,
-  init,
   isInitialized,
   getConfig,
   commit,
   getHeadCommit,
   getStatus,
 } from "../../src/vault.js";
+import { init } from "../../src/setup.js";
 
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -222,7 +222,7 @@ describe("vault", () => {
       expect(await getStatus()).toEqual({
         initialized: true, clean: true, commit: null, memoriesCount: 0, sync: "none", problem: null,
       });
-      await expect(init()).rejects.toThrow("already initialized");
+      expect(await init()).toEqual({ created: false, sync: null });
     });
 
     it("init leaves a folder with other files alone", async () => {
@@ -244,6 +244,11 @@ describe("vault", () => {
     writeVaultFile("memories/feedback/mem_test5678.md", "test");
     const status = await getStatus();
     expect(status.memoriesCount).toBe(2);
+  });
+
+  it("getConfig uses the default for a number that isn't one", () => {
+    writeVaultFile(".elefante/config.yaml", "sync:\n  poll_interval_s: often\n  batch_window_ms:\nmemory: 5\n");
+    expect(getConfig()).toMatchObject({ sync: { poll_interval_s: 60, batch_window_ms: 5000 }, memory: { max_body_length: 10000 } });
   });
 
   it("getConfig merges partial config with defaults", () => {

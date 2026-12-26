@@ -3,7 +3,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,12 +12,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import type { VaultConfig } from "./types.js";
-import { DEFAULT_VAULT_CONFIG } from "./types.js";
+import { DEFAULT_VAULT_CONFIG, MEMORY_TYPES } from "./types.js";
 import { VAULT_DIR } from "./auth.js";
 
 const exec = promisify(execFile);
 
-const CONFIG_FILE = ".elefante/config.yaml";
+export const CONFIG_FILE = ".elefante/config.yaml";
 
 const GIT_OPTIONS = [
   "--literal-pathspecs", // a memory ID may contain * or [
@@ -47,26 +46,82 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+export async function runGit(args: string[], options: { cwd: string; timeout?: number }): Promise<string> {
+  const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
+    ...options,
+    env: gitEnv(),
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+const COMMITTING = ["commit", "rebase"];
+let hasIdentity = false;
+
+/** Git refuses to commit without a name and an email address, which many people never set. */
+async function identityOptions(): Promise<string[]> {
+  if (hasIdentity) return [];
+  const inVault = { cwd: VAULT_DIR };
+  try {
+    await runGit(["var", "GIT_COMMITTER_IDENT"], inVault);
+    await runGit(["var", "GIT_AUTHOR_IDENT"], inVault);
+    hasIdentity = true;
+    return [];
+  } catch {
+    const configured = (key: string) => runGit(["config", key], inVault).then((out) => out.trim(), () => "");
+    const name = (await configured("user.name")) || "Elefante";
+    const email = (await configured("user.email")) || "elefante@localhost";
+    return ["-c", `user.name=${name}`, "-c", `user.email=${email}`];
+  }
+}
+
+/** A URL can contain a password or token. */
+export function hideCredentials(text: string): string {
+  return text.replace(/(\w:\/\/)[^/@\s'"]+@/g, "$1");
+}
+
+const GIT_ADVICE: [RegExp, string][] = [
+  [/Host key verification failed/i,
+    "This computer has never connected to that server. Run `ssh -T git@github.com` once (with your server's name), then try again."],
+  [/Permission denied \(publickey|Load key/i,
+    "The server didn't accept your SSH key. Add it to your account there, or use the repository's https:// address."],
+  [/could not read (Username|Password)|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|error: 40[13]/i,
+    "Git could not sign in. For GitHub, run `gh auth login` and then `gh auth setup-git`, or use the repository's SSH address."],
+  [/Could not resolve host|Failed to connect|Connection (refused|timed out|reset)|Operation timed out|Network is unreachable|No route to host/i,
+    "The server can't be reached. Check your connection and the address."],
+  [/repository not found|repository '.*' (not found|does not exist)|does not appear to be a git repository/i,
+    "That repository doesn't exist, or you don't have access to it. Create an empty private repository first, and check the address."],
+];
+
+/** What went wrong in a Git command, and what to do about it if that is clear. */
+export function explainGitError(err: unknown): string {
+  const { stderr, code } = err as { stderr?: string; code?: unknown };
+  if (code === "ENOENT" && !stderr) {
+    return "Git is not installed. Elefante only needs it for syncing: install it from https://git-scm.com, or use a vault without a repository.";
+  }
+  const text = hideCredentials(stderr?.trim() || (err instanceof Error ? err.message : String(err)));
+  for (const [pattern, advice] of stderr ? GIT_ADVICE : []) {
+    const reason = text.split("\n").find((line) => pattern.test(line));
+    if (reason) return `${advice}\nGit said: ${reason.trim()}`;
+  }
+  return text;
+}
+
 /** These take Git's own lock before they change anything, so they can simply be tried again. */
 const REPEATABLE = ["add", "checkout", "commit", "reset", "rm"];
 
 export async function git(args: string[], timeoutMs = 0): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     try {
-      const { stdout } = await exec("git", [...GIT_OPTIONS, ...args], {
-        cwd: VAULT_DIR,
-        env: gitEnv(),
-        maxBuffer: 64 * 1024 * 1024,
-        timeout: timeoutMs,
-      });
-      return stdout;
+      const identity = COMMITTING.includes(args[0]) ? await identityOptions() : [];
+      return await runGit([...identity, ...args], { cwd: VAULT_DIR, timeout: timeoutMs });
     } catch (err) {
       const { stderr, killed } = err as { stderr?: string; killed?: boolean };
       if (timeoutMs > 0 && killed) {
         throw new Error(`The Git remote didn't answer within ${timeoutMs / 1000} seconds`);
       }
       // An editor or a terminal can be using the same repository
-      if (!REPEATABLE.includes(args[0]) || !/index\.lock': File exists/.test(stderr ?? "")) throw err;
+      if (!(REPEATABLE.includes(args[0]) || args.includes("--abort")) || !/index\.lock': File exists/.test(stderr ?? "")) throw err;
       if (attempt === 20) {
         throw new Error(
           "Another Git program is using the vault. If none is running, one was interrupted: " +
@@ -94,57 +149,8 @@ export function usesGit(): boolean {
 }
 
 export function isInitialized(): boolean {
-  return usesGit() || existsSync(join(VAULT_DIR, CONFIG_FILE));
-}
-
-/** Creates a vault on this computer only, or clones `repoUrl` to sync with it. */
-export async function init(repoUrl?: string): Promise<void> {
-  if (isInitialized()) {
-    throw new Error(`Vault already initialized at ${VAULT_DIR}`);
-  }
-
-  if (!repoUrl) {
-    if (existsSync(VAULT_DIR) && readdirSync(VAULT_DIR).length > 0) {
-      throw new Error(`${VAULT_DIR} already contains files that are not an Elefante vault`);
-    }
-    mkdirSync(VAULT_DIR, { recursive: true, mode: 0o700 });
-    createStructure();
-    return;
-  }
-
-  mkdirSync(dirname(VAULT_DIR), { recursive: true });
-  await exec("git", ["clone", "--", repoUrl, VAULT_DIR], { env: gitEnv() });
-  createStructure();
-
-  await git(["add", "."]);
-  await git(["diff", "--cached", "--quiet"]).catch(async () => {
-    await git(["commit", "-m", "Initialize elefante vault"]);
-    await git(["push"]).catch(() => {
-      // Push may fail if remote is empty, that's ok
-    });
-  });
-}
-
-function createStructure(): void {
-  const dirs = [
-    "memories/user",
-    "memories/feedback",
-    "memories/project",
-    "memories/reference",
-    "profiles",
-    ".elefante",
-  ];
-  // .gitkeep files create the directories and keep them tracked while empty
-  for (const dir of dirs) {
-    if (!vaultFileExists(`${dir}/.gitkeep`)) {
-      writeVaultFile(`${dir}/.gitkeep`, "");
-    }
-  }
-
-  // Write default config if not present
-  if (!vaultFileExists(CONFIG_FILE)) {
-    writeVaultFile(CONFIG_FILE, YAML.stringify(DEFAULT_VAULT_CONFIG));
-  }
+  // The memory folders too, so a deleted settings file or an interrupted setup can be repaired
+  return usesGit() || [CONFIG_FILE, ...MEMORY_TYPES.map((type) => `memories/${type}`)].some((path) => existsSync(join(VAULT_DIR, path)));
 }
 
 export function getConfig(): VaultConfig {
@@ -152,13 +158,30 @@ export function getConfig(): VaultConfig {
     return DEFAULT_VAULT_CONFIG;
   }
   const raw = readVaultFile(CONFIG_FILE);
-  const parsed = YAML.parse(raw) ?? {};
+  let parsed: Record<string, any>;
+  try {
+    parsed = YAML.parse(raw) ?? {};
+  } catch (err) {
+    const [reason] = String((err as Error).message).split("\n");
+    throw new Error(`${join(VAULT_DIR, CONFIG_FILE)} can't be read: ${reason.replace(/:$/, "")}. Fix it, or delete it to use the default settings.`);
+  }
   return {
     ...DEFAULT_VAULT_CONFIG,
     ...parsed,
-    memory: { ...DEFAULT_VAULT_CONFIG.memory, ...parsed.memory },
-    sync: { ...DEFAULT_VAULT_CONFIG.sync, ...parsed.sync },
+    memory: withNumbers(DEFAULT_VAULT_CONFIG.memory, parsed.memory),
+    sync: withNumbers(DEFAULT_VAULT_CONFIG.sync, parsed.sync),
   };
+}
+
+/** Uses the default for a number that isn't one. As a delay, that would mean "all the time". */
+function withNumbers<T extends object>(defaults: T, settings: object | undefined): T {
+  const result = { ...defaults, ...settings };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (typeof value === "number" && !Number.isFinite((result as Record<string, unknown>)[key])) {
+      (result as Record<string, unknown>)[key] = value;
+    }
+  }
+  return result;
 }
 
 function safePath(relativePath: string): string {
@@ -280,14 +303,39 @@ export async function getGitStatus(): Promise<GitStatus> {
   return status;
 }
 
-function gitDirHas(name: string): boolean {
+/** The remote that a branch syncs with, or null without one. */
+export async function findRemote(branch: string): Promise<string | null> {
+  const remotes = (await git(["remote"])).split("\n").filter(Boolean);
+  if (remotes.length <= 1) return remotes[0] ?? null;
+  const configured = await git(["config", `branch.${branch}.remote`]).then((out) => out.trim(), () => "");
+  if (remotes.includes(configured)) return configured;
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
+function inGitDir(name: string): string {
   let dir = join(VAULT_DIR, ".git");
   try {
     dir = resolve(VAULT_DIR, readFileSync(dir, "utf-8").replace(/^gitdir: /, "").trim()); // a worktree
   } catch {
     // A folder, as usual
   }
-  return existsSync(join(dir, name));
+  return join(dir, name);
+}
+
+const gitDirHas = (name: string) => existsSync(inGitDir(name));
+
+/**
+ * What `elefante init` needs to undo a connection. It exists only until the first pull that works:
+ * from then on the vault and the repository share their history, and undoing would destroy it.
+ */
+export const connectionRecord = () => inGitDir("elefante-connecting.json");
+
+/** The vault's own last commit. During a rebase, HEAD is on the repository's side. */
+export function ownHead(): string {
+  for (const dir of ["rebase-merge", "rebase-apply"]) {
+    if (gitDirHas(`${dir}/orig-head`)) return readFileSync(inGitDir(`${dir}/orig-head`), "utf-8").trim();
+  }
+  return "HEAD";
 }
 
 export function isRebasing(): boolean {

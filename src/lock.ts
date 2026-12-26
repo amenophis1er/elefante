@@ -36,6 +36,16 @@ export function withPushLock<T>(waitMs: number, fn: () => Promise<T>): Promise<T
   return withLockOn("push.db", waitMs, fn, () => new Error("Another Elefante process is still sending changes to the Git remote"));
 }
 
+/**
+ * One setup at a time. It takes the vault's lock several times, and another setup in between
+ * would take it for an interrupted one, and undo it.
+ */
+export function withSetupLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withLockOn("setup.db", 120_000, fn, () =>
+    new VaultBusyError("Another `elefante init` is still setting up this vault. Try again when it is done.")
+  );
+}
+
 async function withLockOn<T>(
   file: string,
   waitMs: number,

@@ -13,7 +13,8 @@ export type {
 export { MEMORY_TYPES } from "./types.js";
 export { createMemory, readMemory, updateMemory, deleteMemory, listAllMemories } from "./memory.js";
 export { search, listMemories, rebuildIndex } from "./indexer.js";
-export { init, isInitialized, getStatus, getConfig } from "./vault.js";
+export { init } from "./setup.js";
+export { isInitialized, getStatus, getConfig } from "./vault.js";
 export { pull, sync, flushBatch } from "./sync.js";
 export { listChanges } from "./local-state.js";
 export { resolveAuth } from "./auth.js";

@@ -72,6 +72,8 @@ export interface SyncResult {
   /** "offline" leaves the vault usable; "conflict" and "error" block saving until fixed. */
   status: "ok" | "offline" | "conflict" | "error";
   message: string;
+  /** The files that changed both here and on the remote. */
+  conflicts?: string[];
 }
 
 export type AuthMethod =

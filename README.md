@@ -35,7 +35,7 @@ npm install -g elefante-mcp
 # Create a vault on this computer
 elefante init
 
-# Or sync it between devices through a private Git repo
+# To sync it between devices, now or later, use an empty private Git repo
 # elefante init git@github.com:yourname/my-memory.git
 
 # Add your first memory
@@ -234,7 +234,7 @@ If `git` or `gh` is authenticated, Elefante works with zero config.
 ## CLI Reference
 
 ```
-elefante init [repo-url]       Create a vault, or clone one to sync with
+elefante init [repo-url]       Create a vault, or sync it with a Git repo. Safe to run again
 elefante status                Vault status, sync state, memory count
 elefante list [--type TYPE]    List memories with filters
 elefante search <query>        Search by keyword

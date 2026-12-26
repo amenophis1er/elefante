@@ -312,6 +312,7 @@ async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<Sy
         return {
           status: "conflict",
           message: `Changed both here and on another device: ${conflicts.join(", ")}. ${HOW_TO_RESOLVE}`,
+          conflicts,
         };
       }
     }

@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import type { VaultConfig } from "./types.js";
-import { DEFAULT_VAULT_CONFIG } from "./types.js";
+import { DEFAULT_VAULT_CONFIG, MEMORY_TYPES } from "./types.js";
 import { VAULT_DIR } from "./auth.js";
 
 const exec = promisify(execFile);
@@ -149,7 +149,8 @@ export function usesGit(): boolean {
 }
 
 export function isInitialized(): boolean {
-  return usesGit() || existsSync(join(VAULT_DIR, CONFIG_FILE));
+  // The memory folders too, so a deleted settings file or an interrupted setup can be repaired
+  return usesGit() || [CONFIG_FILE, ...MEMORY_TYPES.map((type) => `memories/${type}`)].some((path) => existsSync(join(VAULT_DIR, path)));
 }
 
 export function getConfig(): VaultConfig {

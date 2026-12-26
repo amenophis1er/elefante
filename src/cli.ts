@@ -302,7 +302,7 @@ function describeError(err: unknown): string {
     return `Elefante is not allowed to use ${path}. Check the permissions of that file or folder.`;
   }
   if (code === "ENOSPC") return "The disk is full.";
-  return err instanceof Error ? err.message : String(err);
+  return vault.hideCredentials(err instanceof Error ? err.message : String(err));
 }
 
 function printSkippedFiles(): void {

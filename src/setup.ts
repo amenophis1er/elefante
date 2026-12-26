@@ -1,17 +1,22 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import YAML from "yaml";
 import { VAULT_DIR } from "./auth.js";
+import { withVaultLock } from "./lock.js";
 import { sync } from "./sync.js";
 import { DEFAULT_VAULT_CONFIG, type SyncResult } from "./types.js";
 import {
   CONFIG_FILE,
+  commit,
+  deleteVaultFile,
   explainGitError,
   findRemote,
   getGitStatus,
   git,
+  gitSucceeds,
   hideCredentials,
   isInitialized,
+  readVaultFile,
   runGit,
   usesGit,
   vaultFileExists,
@@ -43,26 +48,65 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
 
   // Git would look for a relative path from the vault's folder
   const url = localRepository(repoUrl, process.cwd()) ?? repoUrl;
-  if (created) await clone(url);
-  else await addRemote(url);
-  createStructure();
-  return { created, sync: await sync() };
+  const hadGit = usesGit();
+  const added = created ? await clone(url).then(() => null) : await addRemote(url);
+  // Settings that nobody changed here give way to those of the repository
+  const useTheirs = added !== null && !hadGit && (await hasSettings(added)) && !hasOwnSettings();
+  if (useTheirs) deleteVaultFile(CONFIG_FILE);
+  const files = createStructure(!useTheirs);
+  // Later on, new files of an existing vault are the user's own changes. A failure shows up in the sync.
+  if (!hadGit) await withVaultLock(() => commit("Initialize elefante vault", files)).catch(() => {});
+
+  const result = await sync();
+  if (added && (result.status === "conflict" || result.status === "error")) {
+    // Otherwise nothing could be saved until the user has repaired it with Git
+    await withVaultLock(async () => {
+      if (hadGit) await git(["remote", "remove", added]);
+      else rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
+      createStructure();
+    });
+    const reason = result.conflicts
+      ? `These files are not the same here and there: ${result.conflicts.join(", ")}. ` +
+        "Make them the same, or move the ones here out of the vault, then try again."
+      : result.message;
+    throw new Error(`The vault was not connected, and still works as before. ${reason}`);
+  }
+  return { created, sync: result };
 }
 
 /** Clones next to the vault's folder first, so an interrupted clone never looks like a vault. */
 async function clone(url: string): Promise<void> {
-  const parent = dirname(VAULT_DIR);
+  const exists = existsSync(VAULT_DIR); // and is empty, as checked above
+  const target = exists ? realpathSync(VAULT_DIR) : VAULT_DIR;
+  const parent = dirname(target);
   mkdirSync(parent, { recursive: true });
-  const temporary = mkdtempSync(join(parent, `.${basename(VAULT_DIR)}-`)); // private, like the vault
+  if (exists && !canReplace(target)) {
+    await runGit(["clone", "-q", "--", url, target], { cwd: target }).catch((err) => {
+      throw new Error(explainGitError(err));
+    });
+    return;
+  }
+  const temporary = mkdtempSync(join(parent, `.${basename(target)}-`)); // private, like the vault
   try {
     await runGit(["clone", "-q", "--", url, temporary], { cwd: parent }).catch((err) => {
       throw new Error(explainGitError(err));
     });
-    if (existsSync(VAULT_DIR)) rmdirSync(VAULT_DIR); // empty, as checked above
-    renameSync(temporary, VAULT_DIR);
+    if (exists) rmdirSync(target);
+    renameSync(temporary, target);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
+}
+
+/** Not when it is a mounted disk, or in a folder that others manage. */
+function canReplace(folder: string): boolean {
+  const parent = dirname(folder);
+  try {
+    accessSync(parent, constants.W_OK);
+  } catch {
+    return false;
+  }
+  return statSync(folder).dev === statSync(parent).dev;
 }
 
 /** The folder that Git would use for `url` when it runs in `from`, or null when it isn't one. */
@@ -76,15 +120,17 @@ function sameUrl(current: string, url: string): boolean {
   const [a, b] = [localRepository(current, VAULT_DIR), localRepository(url, process.cwd())];
   if (a && b) return realpathSync(a) === realpathSync(b); // `memory` and `memory.git` can both exist
   const bare = (address: string) => address.replace(/(\.git)?\/*$/, "");
-  return bare(current) === bare(url);
+  // Without sign-in details in the new address, those of the vault are fine
+  const withoutUser = (address: string) => address.replace(/^(https?:\/\/)[^/]*@/, "$1");
+  return bare(current) === bare(url) || bare(withoutUser(current)) === bare(url);
 }
 
-/** Connects the vault that is already here to `url`. */
-async function addRemote(url: string): Promise<void> {
+/** Connects the vault that is already here to `url`. Returns the remote's name if it is a new one. */
+async function addRemote(url: string): Promise<string | null> {
   if (usesGit()) {
     const remote = await findRemote((await getGitStatus()).branch ?? "");
     const current = remote && (await git(["remote", "get-url", remote])).trim();
-    if (current && sameUrl(current, url)) return;
+    if (current && sameUrl(current, url)) return null;
     if (current) {
       throw new Error(
         `This vault already syncs with ${hideCredentials(current)}. ` +
@@ -100,10 +146,22 @@ async function addRemote(url: string): Promise<void> {
     const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1] ?? "main";
     await git(["init", "-q", `--initial-branch=${branch}`]);
   }
-  await git(["remote", "add", "origin", "--", url]);
+  await git(["remote", "add", "origin", "--", url]).catch((err) => {
+    throw new Error(explainGitError(err));
+  });
+  return "origin";
 }
 
-function createStructure(): void {
+async function hasSettings(remote: string): Promise<boolean> {
+  const { branch } = await getGitStatus();
+  await git(["fetch", "-q", remote], 60_000).catch(() => {}); // the sync reports it
+  return gitSucceeds(["cat-file", "-e", `refs/remotes/${remote}/${branch}:${CONFIG_FILE}`]);
+}
+
+const hasOwnSettings = () => vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) !== YAML.stringify(DEFAULT_VAULT_CONFIG);
+
+/** Returns the files that every vault has. */
+function createStructure(withSettings = true): string[] {
   const dirs = [
     "memories/user",
     "memories/feedback",
@@ -120,7 +178,8 @@ function createStructure(): void {
   }
 
   // Write default config if not present
-  if (!vaultFileExists(CONFIG_FILE)) {
+  if (withSettings && !vaultFileExists(CONFIG_FILE)) {
     writeVaultFile(CONFIG_FILE, YAML.stringify(DEFAULT_VAULT_CONFIG));
   }
+  return [...dirs.map((dir) => `${dir}/.gitkeep`), ...(withSettings ? [CONFIG_FILE] : [])];
 }

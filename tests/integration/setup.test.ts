@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSandbox, finished } from "../helpers/cli.js";
@@ -100,6 +100,82 @@ describe("elefante init", () => {
     git("remote", "set-url", "origin", relative(realpathSync(box.vault), realpathSync(remote)));
     expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
     expect(await box.run("init", relative(realpathSync(box.root), realpathSync(remote)))).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  it("repairs a vault without its settings file, and one whose setup was interrupted", async () => {
+    await box.run("init");
+    await add("Kept");
+    rmSync(join(box.vault, ".elefante"), { recursive: true });
+    expect((await box.run("list")).stdout).toContain("Kept");
+    expect(await box.run("init")).toMatchObject({ code: 0, stderr: "" });
+    expect(existsSync(join(box.vault, ".elefante/config.yaml"))).toBe(true);
+
+    rmSync(box.vault, { recursive: true });
+    mkdirSync(join(box.vault, "memories/user"), { recursive: true });
+    writeFileSync(join(box.vault, "memories/user/.gitkeep"), "");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(sent()).toContain(".elefante/config.yaml");
+  });
+
+  it.each([false, true])("leaves a local vault usable when it can't be combined with the repository (used Git: %s)", async (usedGit) => {
+    await box.run("init", remote);
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+    const config = join(box.vault, ".elefante/config.yaml");
+    const changed = readFileSync(config, "utf-8").replace(/poll_interval_s: \d+/, "poll_interval_s: 77");
+    writeFileSync(config, changed);
+    if (usedGit) git("init", "-q");
+    await add("Local");
+
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringMatching(/not connected.*not the same.*config\.yaml/) });
+    expect(readFileSync(config, "utf-8")).toBe(changed);
+    expect(existsSync(join(box.vault, ".git"))).toBe(usedGit);
+    expect(await add("Still works")).toMatchObject({ code: 0, stderr: "" });
+
+    if (usedGit) return; // its history has the other settings, so that takes a Git repair
+    rmSync(config);
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(sent().match(/user\/mem_/g)).toHaveLength(2);
+  });
+
+  it("takes over the repository's settings when a local vault still has the default ones", async () => {
+    await box.run("init", remote);
+    const config = join(box.vault, ".elefante/config.yaml");
+    writeFileSync(config, readFileSync(config, "utf-8").replace(/poll_interval_s: \d+/, "poll_interval_s: 77"));
+    await box.run("sync");
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+    await add("Local");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(readFileSync(config, "utf-8")).toContain("poll_interval_s: 77");
+    expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("uses an empty folder as it is: a link, or in a folder that can't be changed", async () => {
+    rmSync(box.vault, { recursive: true, force: true });
+    mkdirSync(join(box.root, "real"));
+    symlinkSync(join(box.root, "real"), box.vault);
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(lstatSync(box.vault).isSymbolicLink()).toBe(true);
+    expect(git("log", "--format=%s").trim()).toBe("Initialize elefante vault");
+
+    const parent = join(box.root, "fixed");
+    mkdirSync(join(parent, "vault"), { recursive: true });
+    chmodSync(parent, 0o555);
+    box.env.ELEFANTE_VAULT_DIR = join(parent, "vault");
+    try {
+      expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    } finally {
+      chmodSync(parent, 0o755);
+    }
+  });
+
+  it("accepts the address without the sign-in details that the vault has", async () => {
+    await box.run("init", remote);
+    git("remote", "set-url", "origin", "http://bob:SECRET@127.0.0.1:1/x.git");
+    const { stderr, stdout } = await box.run("init", "http://127.0.0.1:1/x");
+    expect(stderr).toContain("could not sync yet");
+    expect(stderr + stdout).not.toContain("SECRET");
   });
 
   it("joins the branch that the repository uses", async () => {

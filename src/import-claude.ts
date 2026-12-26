@@ -31,7 +31,9 @@ function claudeProjectsDir(): string {
  */
 function findProjectDir(claudeName: string): string | null {
   const found: string[] = [];
+  let left = 10_000; // links that lead back to their own folder could keep this busy for hours
   const search = (dir: string, rest: string) => {
+    if (left-- <= 0) return;
     let names: string[];
     try {
       names = readdirSync(dir, { withFileTypes: true }).filter((e) => !e.isFile()).map((e) => e.name);
@@ -54,7 +56,7 @@ function findProjectDir(claudeName: string): string | null {
     }
   };
   search("/", claudeName.replace(/^-/, ""));
-  return found.length === 1 ? found[0] : null;
+  return found.length === 1 && left >= 0 ? found[0] : null;
 }
 
 function readType(data: Record<string, any>): MemoryType | null {
@@ -75,8 +77,13 @@ export async function discoverClaudeMemories(unreadable: string[] = []): Promise
     const memoryDir = join(projectsDir, projectEntry.name, "memory");
     if (!existsSync(memoryDir)) continue;
 
-    const files = readdirSync(memoryDir)
-      .filter((f) => f.endsWith(".md") && f !== "MEMORY.md");
+    let files: string[];
+    try {
+      files = readdirSync(memoryDir).filter((f) => f.endsWith(".md") && f !== "MEMORY.md");
+    } catch (err) {
+      unreadable.push(`${memoryDir}: ${err instanceof Error ? err.message : err}`);
+      continue;
+    }
     if (files.length === 0) continue;
 
     const projectDir = findProjectDir(projectEntry.name);
@@ -147,15 +154,17 @@ export async function importClaudeMemories(options: ImportOptions = {}): Promise
   for (const mem of claudeMemories) {
     const type = mem.type ?? options.type ?? null;
 
-    // The same text counts whatever its type, and when global, because v0.1 could get these wrong
+    // The same text counts whatever its type, because v0.1 could get that wrong. It also counts
+    // when one of the two is global: v0.1 again, or Claude's project has been moved since.
     const same = existing.find(
       (m) =>
         m.name === mem.name &&
-        ((m.profile === mem.profile && (m.type === type || m.body === mem.body)) || (m.profile === null && m.body === mem.body))
+        ((m.profile === mem.profile && (m.type === type || m.body === mem.body)) || ((m.profile === null || mem.profile === null) && m.body === mem.body))
     );
     if (same) {
       let difference = "";
       if (type && same.type !== type) difference = ` as ${same.type}, but Claude has it as ${type}`;
+      else if (same.profile === null && mem.profile) difference = ` for every project, but Claude has it for ${mem.profile}`;
       else if (same.body !== mem.body) difference = `, with another text: ${mem.sourcePath}`;
       print("skip", type, mem.name, `(already in the vault${difference})`);
       result.skipped++;
@@ -168,7 +177,7 @@ export async function importClaudeMemories(options: ImportOptions = {}): Promise
       continue;
     }
     if (!mem.profile && NEEDS_PROJECT.includes(type) && !options.global) {
-      print("no project", type, mem.name, `(${mem.projectDir ? `no Git remote in ${mem.projectDir}` : "its project folder was not found"})`);
+      print("no project", type, mem.name, `(${mem.projectDir ? `no Git remote in ${mem.projectDir}` : "its project folder was not found, or several fit"})`);
       withoutProject++;
       continue;
     }

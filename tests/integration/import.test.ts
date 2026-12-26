@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../helpers/cli.js";
@@ -49,7 +49,7 @@ describe("elefante import --from claude", () => {
       /would import\s+\[user\s+\] coffee → global/,
       /no project\s+\[project\s+\] plan \(no Git remote in .*notes\)/,
       /no project\s+\[reference\s*\] link /,
-      /no project\s+\[project\s+\] lost \(its project folder was not found\)/,
+      /no project\s+\[project\s+\] lost \(its project folder was not found, or several fit\)/,
       /no type\s+\[\?\s+\] odd \(.*odd\.md\)/,
       /3 to import, 0 skipped, 4 left out, 0 errors/,
     ]) expect(preview.stdout).toMatch(line);
@@ -103,7 +103,30 @@ describe("elefante import --from claude", () => {
     renameSync(dir, join(dir, "../My-App"));
     const { stdout } = await importClaude("--dry-run");
     if (existsSync(dir)) expect(stdout).toMatch(/would import .*goal → me\/app/);
-    else expect(stdout).toMatch(/no project .*goal \(its project folder was not found\)/);
+    else expect(stdout).toMatch(/no project .*goal \(its project folder was not found, or several fit\)/);
+  });
+
+  it("doesn't import a memory again after its project was moved", async () => {
+    const dir = project("app", "https://github.com/me/app.git");
+    claudeMemories(dir, { style: "feedback", goal: "project" });
+    expect((await importClaude()).stdout).toContain("2 imported");
+    renameSync(dir, `${dir}-moved`);
+    expect((await importClaude("--global")).stdout).toContain("0 imported, 2 skipped, 0 left out");
+  });
+
+  it("isn't stopped by links that go round in circles, or a memory folder that isn't one", async () => {
+    const dir = project("loop");
+    symlinkSync(".", join(dir, "a"));
+    symlinkSync(".", join(dir, "a-a"));
+    claudeMemories(`${dir}${"/a".repeat(40)}/gone`, { lost: "project" });
+    claudeMemories(project("fine"), { good: "user" });
+    mkdirSync(join(box.home, ".claude/projects/-odd"));
+    writeFileSync(join(box.home, ".claude/projects/-odd/memory"), "");
+    const started = Date.now();
+    expect(await importClaude()).toMatchObject({
+      code: 1, stdout: expect.stringContaining("1 imported, 0 skipped, 1 left out, 1 errors"), stderr: expect.stringContaining("-odd/memory: ENOTDIR"),
+    });
+    expect(Date.now() - started).toBeLessThan(8000);
   });
 
   it("reports files it can't read", async () => {

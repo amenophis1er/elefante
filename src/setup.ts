@@ -73,7 +73,13 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
       : result.message;
     throw new Error(`The vault was not connected, and still works as before. ${reason}`);
   }
-  if (isNewConnection) await withVaultLock(forgetIfCombined);
+  if (isNewConnection) {
+    await withVaultLock(async () => {
+      // Nothing in an empty repository can conflict
+      const isEmpty = !(await git(["for-each-ref", "refs/remotes/origin"])).trim();
+      await (isEmpty ? forgetConnection() : forgetIfCombined());
+    });
+  }
   return { created, sync: result };
 }
 
@@ -254,8 +260,6 @@ async function connect(url: string): Promise<boolean> {
         }
         await commitStructure();
       }
-      // Nothing in an empty repository can conflict
-      if (!(await git(["for-each-ref", "refs/remotes/origin"])).trim()) await forgetConnection();
       return true;
     } catch (err) {
       await undoConnection();

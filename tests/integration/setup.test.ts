@@ -278,6 +278,19 @@ exec '${real}' "$@"
     expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
   });
 
+  it("undoes a connection to an empty repository when nothing can be committed", async () => {
+    await box.run("init");
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" commit "*) echo "error: gpg failed to sign the data" >&2; exit 128;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringMatching(/still works as before[^]*gpg failed/) });
+    expect(existsSync(join(box.vault, ".git"))).toBe(false);
+    expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
+  });
+
   it("keeps the history of a connected vault that is behind", async () => {
     await box.run("init");
     await add("Local");

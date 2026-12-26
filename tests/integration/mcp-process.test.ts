@@ -25,6 +25,24 @@ const HELLO =
 const save = (name: string) =>
   message({ id: 2, method: "tools/call", params: { name: "memory_write", arguments: { name, type: "user", body: "text" } } });
 
+it("starts in time for agents that wait 10 seconds, when the remote doesn't answer", async () => {
+  git("init", "-q");
+  git("remote", "add", "origin", "ssh://git@localhost/memory.git");
+  box.env.GIT_SSH_COMMAND = "sleep 14; false";
+  const start = Date.now();
+  const server = box.start("mcp");
+  server.stdin.write(HELLO);
+  await new Promise((resolve) => server.stdout.once("data", resolve));
+  expect(Date.now() - start).toBeLessThan(8_000);
+});
+
+it("asks agents that have a memory of their own to use the shared one", async () => {
+  const server = box.start("mcp");
+  server.stdin.write(HELLO);
+  const reply = await new Promise<Buffer>((resolve) => server.stdout.once("data", resolve));
+  expect(JSON.parse(String(reply)).result.instructions).toMatch(/memory_write.*even if you have a memory of your own/);
+});
+
 describe("elefante mcp without a vault", () => {
   it("starts, says how to create one, and then works without a restart", async () => {
     rmSync(box.vault, { recursive: true });

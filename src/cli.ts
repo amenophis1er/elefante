@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { sep } from "node:path";
 import { Command } from "commander";
 import { VaultBusyError } from "./lock.js";
 import { createMemory, describeSkippedFiles, readMemory, deleteMemory, updateMemory, type SkippedFile } from "./memory.js";
@@ -17,6 +15,10 @@ import { DEV_API_PORT, startServer, viteDevUrl } from "./server.js";
 import type { MemoryType } from "./types.js";
 import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
 import { importClaudeMemories } from "./import-claude.js";
+import { findAgent, AGENTS } from "./agents.js";
+import { doctor } from "./doctor.js";
+import { connectAgents, disconnectAgents, printConnection, setup } from "./onboarding.js";
+import { closeTerminal, commandName, displayPath } from "./terminal.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
@@ -27,6 +29,50 @@ program
   .name("elefante")
   .description("An open, local-first memory protocol for MCP agents")
   .version(pkg.version);
+
+const agentNames = AGENTS.map((a) => a.id).join(", ");
+
+program
+  .command("setup")
+  .description("Create a vault and connect your agents to it. Run it again to update")
+  .option("-y, --yes", "Connect every agent found, without questions")
+  .option("--allow-tools", "Let Claude Code use Elefante without asking, except to delete")
+  .option("--no-allow-tools", "Don't offer that")
+  .option("--import", "Copy the memories that Claude Code keeps itself")
+  .option("--no-import", "Don't offer that")
+  .action(async (opts) => {
+    if (!(await setup(opts))) process.exitCode = 1;
+  });
+
+program
+  .command("connect")
+  .description("Connect agents to your vault")
+  .argument("[agents...]", `Which ones (${agentNames}). All that are installed otherwise`)
+  .option("-y, --yes", "Without questions")
+  .option("--allow-tools", "Let Claude Code use Elefante without asking, except to delete")
+  .option("--no-allow-tools", "Don't offer that")
+  .option("--print", "Only show the settings for any other agent")
+  .action(async (ids: string[], opts) => {
+    if (opts.print) return printConnection();
+    const { ok } = await connectAgents(ids.map(findAgent), opts);
+    if (!ok) process.exitCode = 1;
+  });
+
+program
+  .command("disconnect")
+  .description("Remove Elefante from agents. Your memories stay")
+  .argument("[agents...]", `Which ones (${agentNames}). All that are connected otherwise`)
+  .option("-y, --yes", "Without questions")
+  .action(async (ids: string[], opts) => {
+    if (!(await disconnectAgents(ids.map(findAgent), opts))) process.exitCode = 1;
+  });
+
+program
+  .command("doctor")
+  .description("Check the vault, sync and your agents. Changes nothing")
+  .action(async () => {
+    if (!(await doctor())) process.exitCode = 1;
+  });
 
 program
   .command("init")
@@ -51,7 +97,7 @@ program
   .action(async () => {
     const status = await vault.getStatus();
     if (!status.initialized) {
-      console.log("Vault not initialized. Run `elefante init`.");
+      console.log(`There is no vault yet. Run \`${commandName()} setup\`.`);
       return;
     }
     console.log(`Vault:     ${displayPath(VAULT_DIR)}`);
@@ -294,10 +340,6 @@ program
     await startMcpServer();
   });
 
-function displayPath(path: string): string {
-  return path.startsWith(homedir() + sep) ? `~${path.slice(homedir().length)}` : path;
-}
-
 /** Problems that people run into, in words. Never a stack trace. */
 function describeError(err: unknown): string {
   const { code, path } = err as NodeJS.ErrnoException;
@@ -315,7 +357,7 @@ function printSkippedFiles(): void {
 
 function ensureInit(): void {
   if (!vault.isInitialized()) {
-    console.error("Vault not initialized. Run `elefante init` first.");
+    console.error(`There is no vault yet. Run \`${commandName()} setup\` first.`);
     process.exit(1);
   }
 }
@@ -351,4 +393,6 @@ try {
 } catch (err) {
   console.error(`Error: ${describeError(err)}`);
   process.exitCode = 1;
+} finally {
+  closeTerminal();
 }

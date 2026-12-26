@@ -7,7 +7,8 @@ import type { AuthMethod } from "./types.js";
 
 const exec = promisify(execFile);
 
-export const VAULT_DIR = resolve(process.env.ELEFANTE_VAULT_DIR || join(homedir(), ".elefante", "vault"));
+export const DEFAULT_VAULT_DIR = join(homedir(), ".elefante", "vault");
+export const VAULT_DIR = resolve(process.env.ELEFANTE_VAULT_DIR || DEFAULT_VAULT_DIR);
 const CONFIG_PATH = join(homedir(), ".elefante", "config.json");
 
 export async function resolveAuth(): Promise<AuthMethod> {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSandbox, finished } from "../helpers/cli.js";
@@ -28,6 +28,8 @@ const save = (name: string) =>
 describe("elefante mcp without a vault", () => {
   it("starts, says how to create one, and then works without a restart", async () => {
     rmSync(box.vault, { recursive: true });
+    const folder = join(realpathSync(box.root), "it's $HOME");
+    box.env.ELEFANTE_VAULT_DIR = "it's $HOME"; // relative, and special in a shell
     const server = box.start("mcp");
     const replies = new Map<number, any>();
     let text = "";
@@ -42,7 +44,9 @@ describe("elefante mcp without a vault", () => {
       return vi.waitFor(() => replies.get(id) ?? Promise.reject(new Error("no reply")), { timeout: 10_000 });
     };
     const call = (id: number, name: string, args: object = {}) => ask(id, { method: "tools/call", params: { name, arguments: args } });
-    const command = `ELEFANTE_VAULT_DIR="${box.vault}" npx -y elefante-mcp init`;
+    const setting = `ELEFANTE_VAULT_DIR='${folder.replace("'", "'\\''")}'`;
+    const command = `${setting} npx -y elefante-mcp init`;
+    expect(execFileSync("sh", ["-c", `${setting} sh -c 'echo "$ELEFANTE_VAULT_DIR"'`], { encoding: "utf-8" }).trim()).toBe(folder);
 
     const hello = await ask(1, JSON.parse(HELLO.split("\n")[0]));
     server.stdin.write(message({ method: "notifications/initialized" }));
@@ -60,7 +64,7 @@ describe("elefante mcp without a vault", () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain(command);
     }
-    expect(existsSync(box.vault)).toBe(false);
+    expect(existsSync(folder)).toBe(false);
 
     expect(await box.run("init")).toMatchObject({ code: 0 });
     expect((await call(30, "memory_write", memory)).content[0].text).toContain("Early");

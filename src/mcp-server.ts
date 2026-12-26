@@ -9,6 +9,7 @@ import { DEFAULT_VAULT_CONFIG, MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
 import { search, listMemories, listSkippedFiles } from "./indexer.js";
 import { describeSkippedFiles } from "./memory.js";
+import { VAULT_DIR } from "./auth.js";
 import { isInitialized, getConfig } from "./vault.js";
 import { flushBatch, pull, sync } from "./sync.js";
 import { buildContext } from "./context.js";
@@ -29,9 +30,13 @@ function resolveAuthor(server: McpServer): string {
 
 /** Tells the agent what to do, because a user can't see why a server stopped. */
 function noVaultMessage(): string {
-  // This server may have been given another folder than the user's terminal
-  const folder = process.env.ELEFANTE_VAULT_DIR;
-  const command = `${folder ? `ELEFANTE_VAULT_DIR=${JSON.stringify(folder)} ` : ""}npx -y elefante-mcp init`;
+  let command = "npx -y elefante-mcp init";
+  if (process.env.ELEFANTE_VAULT_DIR) {
+    // The user's terminal may not have this setting
+    command = process.platform === "win32"
+      ? `$env:ELEFANTE_VAULT_DIR='${VAULT_DIR.replace(/'/g, "''")}'; ${command}` // PowerShell
+      : `ELEFANTE_VAULT_DIR='${VAULT_DIR.replace(/'/g, "'\\''")}' ${command}`;
+  }
   return (
     `Elefante has no vault on this computer yet, so nothing can be remembered or found. ` +
     `Ask the user to run this once in a terminal: ${command}\n` +

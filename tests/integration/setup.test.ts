@@ -147,18 +147,6 @@ describe("elefante init", () => {
     rmSync(box.vault, { recursive: true });
     await box.run("init");
     await add("Local");
-    // The connection drops after the first of the two fetches
-    const bin = join(box.root, "bin");
-    mkdirSync(bin);
-    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
-    writeFileSync(join(bin, "git"), `#!/bin/sh
-case " $* " in *" fetch "*) [ -e '${bin}/used' ] && { echo "fatal: Could not resolve host: x" >&2; exit 128; }; touch '${bin}/used';; esac
-exec '${real}' "$@"
-`, { mode: 0o755 });
-    const path = box.env.PATH;
-    box.env.PATH = `${bin}:${path}`;
-    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: expect.stringContaining("could not sync yet") });
-    box.env.PATH = path;
     expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
     expect(readFileSync(config, "utf-8")).toContain("poll_interval_s: 77");
     expect(git("status", "--porcelain")).toBe("");
@@ -186,6 +174,39 @@ exec '${real}' "$@"
     rmSync(box.vault, { recursive: true });
     await box.run("init", remote);
     expect((await box.run("list")).stdout).toContain("Ours");
+  });
+
+  it("connects a vault that a running server uses, and undoes it when the connection drops", async () => {
+    await box.run("init", remote);
+    const config = join(box.vault, ".elefante/config.yaml");
+    writeFileSync(config, readFileSync(config, "utf-8").replace(/poll_interval_s: \d+/, "poll_interval_s: 77"));
+    await box.run("sync");
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    const onFetch = (command: string) => writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*) ${command};; esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+
+    onFetch(`echo "fatal: Could not resolve host: x" >&2; exit 128`);
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringContaining("Could not resolve host") });
+    expect(existsSync(join(box.vault, ".git"))).toBe(false);
+
+    // Slow enough for another process to save halfway
+    onFetch(`touch '${bin}/started'; sleep 1`);
+    const connecting = box.run("init", remote);
+    while (!existsSync(join(bin, "started"))) await new Promise((resolve) => setTimeout(resolve, 20));
+    const saving = add("Meanwhile");
+    expect(await connecting).toMatchObject({ code: 0, stderr: "" });
+    expect(await saving).toMatchObject({ code: 0, stderr: "" });
+    expect(readFileSync(config, "utf-8")).toContain("poll_interval_s: 77");
+    expect(sent()).toMatch(/user\/mem_/);
   });
 
   it("uses an empty folder as it is: a link, or in a folder that can't be changed", async () => {

@@ -48,28 +48,19 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
 
   // Git would look for a relative path from the vault's folder
   const url = localRepository(repoUrl, process.cwd()) ?? repoUrl;
-  const hadGit = usesGit();
-  const added = created ? await clone(url).then(() => null) : await addRemote(url);
-  // Settings that nobody changed here give way to those of the repository
-  if (added && !hadGit && !hasOwnSettings()) {
-    const theirs = await fetchSettings(added.remote);
-    if (theirs !== null) writeVaultFile(CONFIG_FILE, theirs);
+  let connection: Connection | null = null;
+  if (created) {
+    await clone(url);
+    await withVaultLock(commitStructure);
+  } else {
+    connection = await connect(url);
+    createStructure();
   }
-  const files = createStructure();
-  // Later on, new files of an existing vault are the user's own changes. A failure shows up in the sync.
-  if (!hadGit) await withVaultLock(() => commit("Initialize elefante vault", files)).catch(() => {});
 
   const result = await sync();
-  if (added && (result.status === "conflict" || result.status === "error")) {
+  if (connection && (result.status === "conflict" || result.status === "error")) {
     // Otherwise nothing could be saved until the user has repaired it with Git
-    await withVaultLock(async () => {
-      if (hadGit) {
-        await git(["remote", "remove", added.remote]);
-        if (added.oldBranch) await git(["branch", "-m", added.oldBranch]);
-      }
-      else rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
-      createStructure();
-    });
+    await withVaultLock(connection.undo);
     const reason = result.conflicts
       ? `These files are not the same here and there: ${result.conflicts.join(", ")}. ` +
         "Make them the same, or move the ones here out of the vault, then try again."
@@ -77,6 +68,11 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
     throw new Error(`The vault was not connected, and still works as before. ${reason}`);
   }
   return { created, sync: result };
+}
+
+/** For a new repository. Later on, new files are the user's own changes. A failure shows up in the sync. */
+async function commitStructure(): Promise<void> {
+  await commit("Initialize elefante vault", createStructure()).catch(() => {});
 }
 
 /** Clones next to the vault's folder first, so an interrupted clone never looks like a vault. */
@@ -144,56 +140,80 @@ async function emptyRepositoryBranch(url: string): Promise<string | undefined> {
 }
 
 interface Connection {
-  remote: string;
-  /** What the vault's branch was called before, if it had to change. */
-  oldBranch?: string;
+  /** Makes the vault what it was before. Call it with the vault's lock. */
+  undo: () => Promise<void>;
+}
+
+/** Throws when the vault already syncs with something else. */
+async function isConnectedTo(url: string): Promise<boolean> {
+  if (!usesGit()) return false;
+  const remote = await findRemote((await getGitStatus()).branch ?? "");
+  if (!remote) return false;
+  const current = (await git(["remote", "get-url", remote])).trim();
+  if (sameUrl(current, url)) return true;
+  throw new Error(
+    `This vault already syncs with ${hideCredentials(current)}. ` +
+      `To change that, run \`git remote set-url ${remote} <new URL>\` in ${VAULT_DIR}.`
+  );
 }
 
 /** Connects the vault that is already here to `url`. Returns null when it already was. */
-async function addRemote(url: string): Promise<Connection | null> {
-  if (usesGit()) {
-    const remote = await findRemote((await getGitStatus()).branch ?? "");
-    const current = remote && (await git(["remote", "get-url", remote])).trim();
-    if (current && sameUrl(current, url)) return null;
-    if (current) {
-      throw new Error(
-        `This vault already syncs with ${hideCredentials(current)}. ` +
-          `To change that, run \`git remote set-url ${remote} <new URL>\` in ${VAULT_DIR}.`
-      );
-    }
-  }
+async function connect(url: string): Promise<Connection | null> {
+  if (await isConnectedTo(url)) return null;
   // Checked before anything changes, so a wrong URL doesn't stay in the vault
   const heads = await git(["ls-remote", "--symref", "--", url, "HEAD"]).catch((err) => {
     throw new Error(explainGitError(err));
   });
-  // Under another name, both would sync without ever seeing each other's memories
-  const theirs = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1] ?? (await emptyRepositoryBranch(url));
-  let oldBranch: string | undefined;
-  if (!usesGit()) {
-    await git(["init", "-q", `--initial-branch=${theirs ?? "main"}`]);
-  } else {
-    const { branch } = await getGitStatus();
-    if (theirs && branch && branch !== theirs) {
-      if (await gitSucceeds(["rev-parse", "--verify", "-q", `refs/heads/${theirs}`])) {
-        throw new Error(
-          `The repository uses the branch ${theirs}, but this vault is on ${branch} and also has a ${theirs}. ` +
-            `Run \`git switch ${theirs}\` in ${VAULT_DIR}, or delete that branch, then try again.`
-        );
+  const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1] ?? (await emptyRepositoryBranch(url));
+
+  // A running server must not sync a vault that is only half connected
+  return withVaultLock(async () => {
+    if (await isConnectedTo(url)) return null; // by another process, meanwhile
+    const isNew = !usesGit();
+    let oldBranch: string | null = null;
+    const undo = async () => {
+      if (isNew) {
+        rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
+        createStructure();
+        return;
       }
-      await git(["branch", "-m", theirs]);
-      oldBranch = branch;
+      await git(["remote", "remove", "origin"]).catch(() => {}); // it may not have come that far
+      if (oldBranch) await git(["branch", "-m", oldBranch]);
+    };
+    try {
+      if (isNew) await git(["init", "-q", `--initial-branch=${branch ?? "main"}`]);
+      else oldBranch = await useBranch(branch);
+      await git(["remote", "add", "origin", "--", url]);
+      await git(["fetch", "-q", "origin"], 60_000);
+      if (isNew) {
+        // Settings that nobody changed here give way to those of the repository
+        const theirs = await git(["show", `refs/remotes/origin/${branch}:${CONFIG_FILE}`]).catch(() => null);
+        if (theirs !== null && !hasOwnSettings()) writeVaultFile(CONFIG_FILE, theirs);
+        await commitStructure();
+      }
+      return { undo };
+    } catch (err) {
+      await undo();
+      throw new Error(explainGitError(err));
     }
-  }
-  await git(["remote", "add", "origin", "--", url]).catch((err) => {
-    throw new Error(explainGitError(err));
   });
-  return { remote: "origin", oldBranch };
 }
 
-async function fetchSettings(remote: string): Promise<string | null> {
+/**
+ * Renames the vault's branch to the repository's. Under another name, both would sync without
+ * ever seeing each other's memories. Returns the old name, or null if nothing changed.
+ */
+async function useBranch(theirs: string | undefined): Promise<string | null> {
   const { branch } = await getGitStatus();
-  await git(["fetch", "-q", remote], 60_000).catch(() => {}); // the sync reports it
-  return git(["show", `refs/remotes/${remote}/${branch}:${CONFIG_FILE}`]).catch(() => null);
+  if (!theirs || !branch || branch === theirs) return null;
+  if (await gitSucceeds(["rev-parse", "--verify", "-q", `refs/heads/${theirs}`])) {
+    throw new Error(
+      `The repository uses the branch ${theirs}, but this vault is on ${branch} and also has a ${theirs}. ` +
+        `Run \`git switch ${theirs}\` in ${VAULT_DIR}, or delete that branch, then try again.`
+    );
+  }
+  await git(["branch", "-m", theirs]);
+  return branch;
 }
 
 const hasOwnSettings = () => vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) !== YAML.stringify(DEFAULT_VAULT_CONFIG);

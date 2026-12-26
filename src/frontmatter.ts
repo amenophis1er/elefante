@@ -14,7 +14,11 @@ export function parseFrontmatter(content: string): { data: Record<string, any>; 
   if (file.language && !/^ya?ml$/i.test(file.language)) {
     throw new Error(`Frontmatter must be YAML, not ${JSON.stringify(file.language)}`);
   }
-  return { data: file.data, body: file.content };
+  const data = (file.data ?? {}) as Record<string, unknown>;
+  if (typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Frontmatter must be a set of fields, such as `name: My memory`");
+  }
+  return { data, body: file.content };
 }
 
 export function stringifyFrontmatter(body: string, data: object): string {

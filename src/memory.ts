@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
 import type {
@@ -14,7 +14,8 @@ import { saveToVault } from "./sync.js";
 import { forgetAccess, keepAccess, readAccess, readAccessOf, recordAccess, recordChange } from "./local-state.js";
 import type { Access } from "./local-state.js";
 import { VAULT_DIR } from "./auth.js";
-import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
+import { stringifyFrontmatter } from "./frontmatter.js";
+import { parseMemoryFile } from "./normalize.js";
 
 function generateId(): string {
   return `mem_${nanoid(12)}`;
@@ -34,27 +35,14 @@ function serializeMemory(memory: Memory): string {
   return stringifyFrontmatter(body, frontmatterData);
 }
 
-/**
- * The file's location decides its ID and type. Frontmatter can disagree after a hand edit,
- * or be hostile, and trusting it would make update and delete act on another file.
- */
-export function parseMemoryFile(content: string, type: MemoryType, id: string): Memory {
-  const { data, body } = parseFrontmatter(content);
-  return {
-    id,
-    type,
-    name: data.name,
-    body: body.trim(),
-    description: data.description ?? null,
-    profile: data.profile ?? null,
-    importance: data.importance ?? 0,
-    tags: data.tags ?? [],
-    created_at: data.created_at,
-    updated_at: data.updated_at,
-    last_accessed_at: data.last_accessed_at ?? null,
-    author: data.author ?? "unknown",
-    access_count: data.access_count ?? 0,
-  };
+export function readMemoryFile(path: string, type: MemoryType, id: string): Memory {
+  try {
+    return parseMemoryFile(readVaultFile(path), type, id, statSync(join(VAULT_DIR, path)).mtime);
+  } catch (err) {
+    // The rest of a YAML error is a drawing of the place
+    const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].replace(/:$/, "");
+    throw new Error(`${path} can't be read: ${reason}`, { cause: reason });
+  }
 }
 
 /** Counters live in local state. Files written by v0.1 may still carry their own. */
@@ -100,21 +88,21 @@ export async function createMemory(input: CreateMemoryInput): Promise<Memory> {
   return memory;
 }
 
-/** The memory's path and file content, or null. */
-function findMemoryFile(id: string): { path: string; type: MemoryType; content: string } | null {
+/** Where the memory is, or null. */
+function findMemoryFile(id: string): { path: string; type: MemoryType } | null {
   // Everything that builds a path from an ID looks the memory up here first
   if (!isValidMemoryId(id)) return null;
 
   for (const type of MEMORY_TYPES) {
     const path = memoryPath(type, id);
-    if (vaultFileExists(path)) return { path, type, content: readVaultFile(path) };
+    if (vaultFileExists(path)) return { path, type };
   }
   return null;
 }
 
 export function readMemory(id: string): Memory | null {
   const file = findMemoryFile(id);
-  return file && withAccess(parseMemoryFile(file.content, file.type, id), readAccessOf(id));
+  return file && withAccess(readMemoryFile(file.path, file.type, id), readAccessOf(id));
 }
 
 /** Counts an access, on this computer only. */
@@ -156,13 +144,19 @@ export async function deleteMemory(id: string): Promise<boolean> {
   const deleted = await saveToVault(() => {
     const file = findMemoryFile(id);
     if (!file) return null;
-    const memory = parseMemoryFile(file.content, file.type, id);
+    const content = readVaultFile(file.path);
+    let name: string | null = null;
+    try {
+      name = readMemoryFile(file.path, file.type, id).name;
+    } catch {
+      // A file that can't be read can still be deleted
+    }
     return {
       result: true,
-      message: `forget: ${memory.name}`,
+      message: `forget: ${name ?? id}`,
       files: { [file.path]: null },
       onSaved: () => {
-        recordChange("delete", memory, file.content);
+        recordChange("delete", { id, type: file.type, name }, content);
         forgetAccess(id);
       },
     };
@@ -178,8 +172,22 @@ export interface MemoryFile {
   stamp: string;
 }
 
-/** Every memory file in the vault. Links, and names that can't be an ID, are left out. */
-export function listMemoryFiles(): MemoryFile[] {
+/** A file in a memory folder that is not used as a memory, and why. */
+export interface SkippedFile {
+  path: string;
+  reason: string;
+}
+
+/** Null when nothing was skipped. */
+export function describeSkippedFiles(skipped: SkippedFile[]): string | null {
+  if (skipped.length === 0) return null;
+  const shown = skipped.slice(0, 5).map(({ path, reason }) => `- ${path}: ${reason}`);
+  if (skipped.length > shown.length) shown.push(`- and ${skipped.length - shown.length} more (see \`elefante status\`)`);
+  return `${skipped.length === 1 ? "1 file in the vault is" : `${skipped.length} files in the vault are`} not used as a memory:\n${shown.join("\n")}`;
+}
+
+/** Every memory file in the vault. Other Markdown files there are added to `skipped`. */
+export function listMemoryFiles(skipped: SkippedFile[] = []): MemoryFile[] {
   const files: MemoryFile[] = [];
   for (const type of MEMORY_TYPES) {
     const folder = `memories/${type}`;
@@ -191,13 +199,21 @@ export function listMemoryFiles(): MemoryFile[] {
       continue; // not a folder
     }
     for (const name of names) {
+      if (!name.endsWith(".md")) continue;
+      const path = `${folder}/${name}`;
       const id = name.slice(0, -".md".length);
-      if (!name.endsWith(".md") || !isValidMemoryId(id)) continue;
+      if (!isValidMemoryId(id)) {
+        skipped.push({ path, reason: "its name must start with mem_, such as mem_coffee.md" });
+        continue;
+      }
       try {
         const stat = lstatSync(join(VAULT_DIR, folder, name), { bigint: true });
-        if (!stat.isFile()) continue;
+        if (!stat.isFile()) {
+          skipped.push({ path, reason: "it is a link or a folder" });
+          continue;
+        }
         const stamp = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("-");
-        files.push({ path: `${folder}/${name}`, type, id, stamp });
+        files.push({ path, type, id, stamp });
       } catch {
         // deleted a moment ago
       }
@@ -211,9 +227,9 @@ export function listAllMemories(): Memory[] {
   const memories: Memory[] = [];
   for (const { path, type, id } of listMemoryFiles()) {
     try {
-      memories.push(withAccess(parseMemoryFile(readVaultFile(path), type, id), access.get(id)));
+      memories.push(withAccess(readMemoryFile(path, type, id), access.get(id)));
     } catch {
-      // skip malformed files
+      // reported by listSkippedFiles
     }
   }
   return memories;

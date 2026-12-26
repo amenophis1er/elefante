@@ -94,7 +94,8 @@ describe("the index", () => {
   it("leaves out a file it can't read, until it is fixed", () => {
     write("mem_bad", "Broken", "tags: [unclosed\n");
     write("mem_number", "Number", "tags: [2026]\n");
-    expect(names()).toHaveLength(3);
+    expect(names()).toHaveLength(4);
+    expect(names()).toContain("Number");
     write("mem_bad", "Fixed");
     expect(names()).toContain("Fixed");
   });

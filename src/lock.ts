@@ -42,7 +42,7 @@ export function withPushLock<T>(waitMs: number, fn: () => Promise<T>): Promise<T
  */
 export function withSetupLock<T>(fn: () => Promise<T>): Promise<T> {
   return withLockOn("setup.db", 120_000, fn, () =>
-    new VaultBusyError("Another `elefante init` is still setting up this vault. Try again when it is done.")
+    new VaultBusyError("Another setup is still setting up this vault. Try again when it is done.")
   );
 }
 

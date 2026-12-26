@@ -4,6 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { DEFAULT_VAULT_CONFIG, MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
@@ -14,6 +15,13 @@ import { isInitialized, getConfig } from "./vault.js";
 import { flushBatch, pull, sync } from "./sync.js";
 import { buildContext } from "./context.js";
 import { detectProfile } from "./profile.js";
+
+const START_WAIT_MS = 4_000;
+
+// For agents that ask before they use a tool that changes something
+const READS = { readOnlyHint: true, openWorldHint: false };
+const ADDS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+const CHANGES = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
 function errorResult(message: string) {
   return {
@@ -48,9 +56,12 @@ function noVaultMessage(): string {
 export async function startMcpServer(): Promise<void> {
   const hasVault = isInitialized();
   if (hasVault) {
-    // Sync on startup
-    const pulled = await pull();
-    if (pulled.status !== "ok") console.error(`Elefante could not sync: ${pulled.message}`);
+    // Agents give up on a server that takes long to start (Codex after 10 seconds). Then the
+    // sync goes on in the background, and the agent starts with the memories that are here.
+    const pulled = pull().then((result) => {
+      if (result.status !== "ok") console.error(`Elefante could not sync: ${result.message}`);
+    });
+    await Promise.race([pulled, sleep(START_WAIT_MS, undefined, { ref: false })]);
   } else {
     console.error("Elefante has no vault yet. Run `elefante init`.");
   }
@@ -88,7 +99,7 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     "memory_write",
-    "Store a memory in the vault. Use type 'user' for user preferences/facts, 'feedback' for behavioral guidance, 'project' for active work context, 'reference' for external resource pointers." +
+    "Save something to remember in later sessions. The user's other agents can find it too. Use it when the user asks to remember something, or corrects how you work. Use type 'user' for user preferences/facts, 'feedback' for behavioral guidance, 'project' for active work context, 'reference' for external resource pointers." +
       (detectedProfile
         ? ` Current project: "${detectedProfile}". Omit profile to auto-scope to this project. Set profile to "global" for cross-project memories (user preferences, feedback).`
         : ""),
@@ -100,6 +111,7 @@ export async function startMcpServer(): Promise<void> {
       profile: z.string().optional().describe("Profile scope. Omit to auto-scope to current project. Use 'global' for cross-project memories."),
       tags: z.array(z.string()).optional().describe("Free-form tags"),
     },
+    ADDS,
     async (args) => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {
@@ -133,6 +145,7 @@ export async function startMcpServer(): Promise<void> {
     {
       id: memoryIdSchema.describe("Memory ID (e.g. mem_abc123def456)"),
     },
+    READS,
     async ({ id }) => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {
@@ -156,13 +169,14 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     "memory_search",
-    "Search the memory vault. Returns memories ranked by relevance.",
+    "Search what the user and their agents have saved: preferences, past decisions, project facts. Use it before you answer a question about any of these. Returns memories ranked by relevance.",
     {
       query: z.string().min(1).describe("Search query"),
       type: z.enum(MEMORY_TYPES).optional().describe("Filter by memory type"),
       profile: z.string().optional().describe("Filter by profile. Omit to search current project + global. Use 'all' for everything, 'global' for global-only."),
       limit: z.number().int().min(1).max(50).default(10).describe("Max results"),
     },
+    READS,
     async ({ query, type, profile, limit }) => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {
@@ -195,6 +209,7 @@ export async function startMcpServer(): Promise<void> {
       limit: z.number().int().min(1).max(100).default(20).describe("Max results"),
       offset: z.number().int().min(0).default(0).describe("Offset for pagination"),
     },
+    READS,
     async ({ type, profile, sort, limit, offset }) => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {
@@ -230,6 +245,7 @@ export async function startMcpServer(): Promise<void> {
       description: z.string().max(200).optional().describe("New description"),
       tags: z.array(z.string()).optional().describe("New tags"),
     },
+    CHANGES,
     async (args) => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {
@@ -257,6 +273,7 @@ export async function startMcpServer(): Promise<void> {
     {
       id: memoryIdSchema.describe("Memory ID to delete"),
     },
+    CHANGES,
     async ({ id }) => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {
@@ -277,6 +294,7 @@ export async function startMcpServer(): Promise<void> {
     "memory_sync",
     "Pull the latest changes from the remote vault. Use this when you suspect another device or agent has written memories since the session started.",
     {},
+    ADDS,
     async () => {
       if (!isInitialized()) return errorResult(noVaultMessage());
       try {

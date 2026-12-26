@@ -79,7 +79,7 @@ Elefante is **not** built for:
 1. **Zero infrastructure.** No server, no Docker, no cloud functions. A folder and a local process.
 2. **Agent-agnostic.** Any agent that supports MCP can use Elefante. The protocol does not assume Claude, GPT, or any specific provider.
 3. **Human-readable and human-editable.** Memories are Markdown files. A user should be able to open the vault in GitHub, read any memory, and edit it with confidence.
-4. **Zero-config for most users.** A local vault needs no setup beyond `elefante init`. If `git` is authenticated, sync needs no further credentials.
+4. **Zero-config for most users.** `elefante setup` creates a local vault and connects the agents it finds. If `git` is authenticated, sync needs no further credentials.
 5. **Local-first.** The Markdown files on this computer are the source of truth. Network is only needed for sync.
 6. **Inspectable.** Every memory and setting is a readable file in the vault. What Elefante keeps outside it is limited to an index, access counters and a change log (Section 4.4).
 
@@ -691,6 +691,13 @@ The index can be deleted at any time. A missing, damaged or older-format index i
 The `elefante` CLI is the primary user-facing interface for vault management.
 
 ```
+elefante setup [--yes] [--allow-tools] [--import]
+                               Create a vault and connect the agents on this computer. Run it again to update
+elefante connect [agent...] [--yes] [--allow-tools] [--print]
+                               Connect agents (claude, codex, pi), or show the settings for others
+elefante disconnect [agent...] [--yes]
+                               Remove Elefante from agents. The vault stays
+elefante doctor                Check the vault, sync and each connected agent. Changes nothing
 elefante init [repo-url]       Create a vault in ~/.elefante/vault/, complete one, or add sync to it
 elefante status                Show vault status (sync state, memory count)
 elefante list [--type TYPE] [--profile P] [--sort S] [--limit N]    List memories
@@ -716,7 +723,6 @@ elefante add                   Without options, ask for each field
 elefante edit <id>             Open memory in $EDITOR
 elefante mcp --sse             Start MCP SSE server (for remote agents)
 elefante export [--format json|md]  Export all memories
-elefante doctor                Diagnose vault health (auth, sync, index)
 elefante audit                 Flag suspicious memory content (Section 13.2)
 ```
 
@@ -886,22 +892,17 @@ The reference implementation is the `elefante-mcp` npm package. It installs the 
 
 ```bash
 # Install
-npm install -g elefante-mcp
+# Create a vault and connect the agents on this computer
+npx elefante-mcp setup
 
-# Create a vault on this computer
-elefante init
+# Sync the vault with a private Git repository
+npx elefante-mcp init git@github.com:username/elefante-vault.git
 
-# Or one that syncs with a private Git repository
-elefante init git@github.com:username/elefante-vault.git
-
-# Start MCP server (for agents)
-elefante mcp
-
-# Or use directly via npx
+# Start the MCP server by hand (agents do this themselves)
 npx -y elefante-mcp mcp
 ```
 
-MCP configuration for agents:
+`setup` installs a copy for the agents in `~/.elefante/app/` and points them to it, so they start without npm. The settings for an agent that it doesn't know are shown by `connect --print`. This also works, but needs npm at every start:
 
 ```json
 {

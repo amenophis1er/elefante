@@ -31,6 +31,7 @@ export function createSandbox() {
     GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
     GIT_CONFIG_NOSYSTEM: "1",
   };
+  delete env.npm_command; // set when npx runs the tests
   const running = new Set<ChildProcessWithoutNullStreams>();
 
   function start(...args: string[]): ChildProcessWithoutNullStreams {

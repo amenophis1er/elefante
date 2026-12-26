@@ -1,6 +1,6 @@
 {
   "name": "elefante-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "mcpName": "io.github.amenophis1er/elefante",
   "description": "An open, local-first memory protocol for MCP agents",
   "type": "module",

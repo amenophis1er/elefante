@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -545,6 +545,30 @@ describe("vaults from v0.1", () => {
     expect(await sync()).toMatchObject({ status: "ok" });
     expect(readMemory("mem_old")?.body).toBe("edited");
     expectInSync();
+  });
+
+  it.each(["2", "3"])("stop when Git can't read version %s in a conflict, instead of taking it as deleted", async (stage) => {
+    on("A");
+    write("memories/user/mem_old.md", old("Old", 2));
+    commitAll("remember");
+    git("push", "-q");
+    on("B");
+    write("memories/user/mem_old.md", old("Old", 3));
+    commitAll("remember");
+    expect(() => git("pull", "--rebase")).toThrow();
+    const conflicted = readFileSync(file("memories/user/mem_old.md"), "utf-8");
+    const version = git("ls-files", "--unmerged").split("\n").find((line) => line.split(/[ \t]/)[2] === stage)!.split(" ")[1];
+    const object = file(".git/objects", version.slice(0, 2), version.slice(2));
+    renameSync(object, `${object}.hidden`);
+
+    expect(await sync()).toMatchObject({ status: "error" });
+    await expect(add("Lost?")).rejects.toThrow("Nothing was saved");
+    expect(readFileSync(file("memories/user/mem_old.md"), "utf-8")).toBe(conflicted);
+
+    renameSync(`${object}.hidden`, object);
+    expect(await sync()).toMatchObject({ status: "ok" });
+    expectInSync();
+    expect(names()).toEqual(["Old"]);
   });
 
   it("recover from the rebase that v0.1 left open, with what was saved since", async () => {

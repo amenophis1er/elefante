@@ -34,7 +34,11 @@ export function createSandbox() {
   const running = new Set<ChildProcessWithoutNullStreams>();
 
   function start(...args: string[]): ChildProcessWithoutNullStreams {
-    const child = spawn(process.execPath, [inject("cliPath"), ...args], { cwd: root, env });
+    return startNode(inject("cliPath"), ...args);
+  }
+
+  function startNode(...args: string[]): ChildProcessWithoutNullStreams {
+    const child = spawn(process.execPath, args, { cwd: root, env });
     results.set(child, collect(child));
     running.add(child);
     child.on("close", () => running.delete(child));
@@ -48,6 +52,7 @@ export function createSandbox() {
     vault,
     env,
     start,
+    startNode,
     run(...args: string[]): Promise<CliResult> {
       const child = start(...args);
       child.stdin.end();

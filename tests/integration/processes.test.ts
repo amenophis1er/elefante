@@ -106,7 +106,7 @@ describe("the index, used by several processes", () => {
   const write = (n: number, text: string) =>
     writeFileSync(join(box.vault, `memories/user/mem_${n}.md`), `---\nname: N${n}\nupdated_at: 2026-01-01\n---\n${text}\n`);
 
-  it("is built once when they all open it for the first time", async () => {
+  it("works when they all open it for the first time", async () => {
     await box.run("init");
     for (const n of numbers(100)) write(n, `shared word${n}`);
     for (const _ of numbers(5)) {
@@ -139,7 +139,7 @@ describe("the index, used by several processes", () => {
       }`),
       ...numbers(2).map(() => run(`let searches = 0, wrong = 0;
         while (Date.now() < end) {
-          const n = 100 + pick();
+          const n = pick(); // one that changes
           const [first] = await search("zebra" + n, undefined, 1);
           searches++;
           if (first?.memory.id !== "mem_" + n) wrong++;

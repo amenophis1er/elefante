@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseFrontmatter } from "./frontmatter.js";
 import { keepAccess } from "./local-state.js";
 import { inLine, withPushLock, withVaultLock } from "./lock.js";
@@ -214,6 +215,20 @@ const SYNC_LIMIT_MS = 60_000;
 
 const fetchFrom = (remote: string, limitMs: number) => git(["fetch", "-q", remote], limitMs).then(() => {});
 
+const collided = (err: unknown) => messageOf(err).includes("cannot lock ref");
+
+/** Another process can be sending or fetching at the same time. That doesn't mean we are offline. */
+async function fetchAgain(remote: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetchFrom(remote, SAVE_LIMIT_MS);
+    } catch (err) {
+      if (!collided(err) || attempt === 10) throw err;
+      await sleep(50 + Math.random() * 100);
+    }
+  }
+}
+
 /**
  * Fetches without holding the lock, since that only adds to what Git knows about the remote.
  * Returns how it went, or null when it is better done under the lock.
@@ -228,7 +243,7 @@ async function fetchAhead(limitMs: number): Promise<(() => Promise<void>) | null
       await fetchFrom(remote, limitMs);
       return async () => {};
     } catch (err) {
-      if (messageOf(err).includes("cannot lock ref")) return null; // another process is fetching too
+      if (collided(err)) return null; // another process is fetching too
       return () => Promise.reject(err);
     }
   } catch {
@@ -271,7 +286,7 @@ async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<Sy
     const remote = await findRemote(status.branch!);
     if (!remote) return { status: "ok", message: "No Git remote is set up, so there is nothing to sync with" };
     try {
-      await (fetched ? fetched() : fetchFrom(remote, SAVE_LIMIT_MS));
+      await (fetched ? fetched() : fetchAgain(remote));
     } catch (err) {
       return { status: "offline", message: messageOf(err) };
     }
@@ -321,7 +336,9 @@ async function push(limitMs: number): Promise<void> {
   const hasWork = async () => {
     if (!usesGit()) return null;
     const { branch, ahead } = await getGitStatus();
-    const remote = branch !== null && ahead !== 0 && (await findRemote(branch));
+    // "Nothing to send" would be wrong: the branch is only away while another process pulls
+    if (branch === null || isRebasing()) throw new Error("Another process is updating the vault");
+    const remote = ahead !== 0 && (await findRemote(branch));
     return remote ? { remote, isNew: ahead === null } : null;
   };
   if (!(await hasWork())) return;
@@ -424,35 +441,40 @@ export interface Save<T> {
   onSaved?: () => void;
 }
 
-/** Changes the files. Returns a function that puts back what was there. */
-function writeFiles(files: Save<unknown>["files"]): () => void {
+/**
+ * Changes the files. Returns a function that puts back what was there, and returns a warning
+ * when it can't.
+ */
+function writeFiles(files: Save<unknown>["files"]): () => string {
   const before: [string, Buffer | null][] = [];
   const set = (path: string, content: string | Buffer | null) =>
     content === null ? deleteVaultFile(path) : writeVaultFile(path, content);
+  // Deletions come last, so a memory that moves is never without a file
+  const deletionsLast = <C>(entries: [string, C | null][]) =>
+    [...entries].sort(([, a], [, b]) => Number(a === null) - Number(b === null));
   const undo = () => {
-    const failed = before.reverse().filter(([path, content]) => {
+    const lost: string[] = [];
+    for (const [path, content] of deletionsLast(before)) {
+      if (content === null && lost.length > 0) continue; // it may be the only copy left
       try {
         set(path, content);
-        return false;
       } catch {
-        const now = readVaultBytes(path); // a file that can't be written may never have changed
-        return content === null || now === null ? now !== content : !now.equals(content);
+        // A file that can't be written may never have changed
+        const now = readVaultBytes(path);
+        if (content === null ? now !== null : !now?.equals(content)) lost.push(path);
       }
-    });
-    if (failed.length > 0) {
-      throw new Error(`The save failed, and these files could not be put back: ${failed.map(([path]) => path).join(", ")}`);
     }
+    return lost.length > 0 ? ` These files could not be put back: ${lost.join(", ")}. Any new version was kept.` : "";
   };
   try {
-    // Deletions come last, so a memory that moves is never without a file
-    for (const [path, content] of Object.entries(files).sort(([, a], [, b]) => Number(a === null) - Number(b === null))) {
+    for (const [path, content] of deletionsLast(Object.entries(files))) {
       const old = readVaultBytes(path);
       before.push([path, old]);
       set(path, content);
     }
   } catch (err) {
-    undo();
-    throw err;
+    const warning = undo();
+    throw warning ? new Error(`${messageOf(err)}.${warning}`) : err;
   }
   return undo;
 }
@@ -501,9 +523,9 @@ async function saveNow<T>(
     try {
       await commit(save.message, paths);
     } catch (err) {
-      undo();
+      const warning = undo();
       await git(["reset", "-q", "--", ...paths]).catch(() => {}); // it may have been staged already
-      throw new Error(`Nothing was saved, because Git could not commit it. ${messageOf(err)}`);
+      throw new Error(`${warning ? "The save failed" : "Nothing was saved"}, because Git could not commit it. ${messageOf(err)}${warning}`);
     }
   }
   save.onSaved?.();

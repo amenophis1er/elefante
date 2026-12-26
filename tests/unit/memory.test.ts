@@ -216,6 +216,20 @@ describe("memory", () => {
     }
   });
 
+  it.skipIf(process.getuid?.() === 0)("updateMemory never deletes the only copy left, when the old one can't be put back", async () => {
+    const { id } = await createMemory({ ...SAMPLE_CREATE_INPUT, type: "user" });
+    const folder = join(mockVaultDir.value, "memories/user");
+    const hook = join(mockVaultDir.value, ".git/hooks/pre-commit");
+    mkdirSync(join(hook, ".."), { recursive: true });
+    writeFileSync(hook, `#!/bin/sh\nchmod 555 '${folder}'\necho not today >&2\nexit 1\n`, { mode: 0o755 });
+    try {
+      await expect(updateMemory({ id, type: "feedback" })).rejects.toThrow(/The save failed.*not today[^]*could not be put back: memories\/user/);
+      expect(listAllMemories().map((m) => [m.id, m.type])).toEqual([[id, "feedback"]]);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+  });
+
   it("updateMemory type change: user -> feedback, findable as feedback", async () => {
     const created = await createMemory(SAMPLE_CREATE_INPUT);
     expect(created.type).toBe("user");

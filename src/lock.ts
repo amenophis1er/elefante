@@ -7,6 +7,8 @@ const DEFAULT_WAIT_MS = 30_000;
 
 let lastInLine: Promise<unknown> = Promise.resolve();
 
+export class VaultBusyError extends Error {}
+
 /** One operation at a time in this process. */
 export function inLine<T>(fn: () => Promise<T>): Promise<T> {
   const result = lastInLine.then(fn);
@@ -22,21 +24,23 @@ export function inLine<T>(fn: () => Promise<T>): Promise<T> {
 export function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
   const waitMs = Number(process.env.ELEFANTE_LOCK_WAIT_MS) || DEFAULT_WAIT_MS;
   return withLockOn("lock.db", waitMs, fn, (seconds) =>
-    `The vault is busy: another Elefante process has been using it for ${seconds} seconds. ` +
-      "Nothing was changed. Try again in a moment."
+    new VaultBusyError(
+      `The vault is busy: another Elefante process has been using it for ${seconds} seconds. ` +
+        "Nothing was changed. Try again in a moment."
+    )
   );
 }
 
 /** One process at a time sends to the remote. The others can go on saving meanwhile. */
 export function withPushLock<T>(waitMs: number, fn: () => Promise<T>): Promise<T> {
-  return withLockOn("push.db", waitMs, fn, () => "Another Elefante process is still sending changes to the Git remote");
+  return withLockOn("push.db", waitMs, fn, () => new Error("Another Elefante process is still sending changes to the Git remote"));
 }
 
 async function withLockOn<T>(
   file: string,
   waitMs: number,
   fn: () => Promise<T>,
-  busy: (seconds: number) => string
+  busy: (seconds: number) => Error
 ): Promise<T> {
   mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   // Opened each time, in case the folder was deleted and another process made a new one
@@ -49,7 +53,7 @@ async function withLockOn<T>(
         break;
       } catch (err) {
         if (((err as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw err; // SQLITE_BUSY
-        if (Date.now() >= deadline) throw new Error(busy(Math.round(waitMs / 1000)));
+        if (Date.now() >= deadline) throw busy(Math.round(waitMs / 1000));
       }
       await sleep(10 + Math.random() * 40);
     }

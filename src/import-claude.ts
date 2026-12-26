@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import matter from "gray-matter";
+import { parseFrontmatter } from "./frontmatter.js";
 import { createMemory, listAllMemories } from "./memory.js";
 import { normalizeRemote } from "./profile.js";
 import type { MemoryType } from "./types.js";
@@ -91,7 +91,7 @@ export async function discoverClaudeMemories(): Promise<ClaudeMemory[]> {
       const filePath = join(memoryDir, file);
       try {
         const raw = readFileSync(filePath, "utf-8");
-        const { data, content } = matter(raw);
+        const { data, body } = parseFrontmatter(raw);
 
         const type = MEMORY_TYPES.includes(data.type as MemoryType)
           ? (data.type as MemoryType)
@@ -101,7 +101,7 @@ export async function discoverClaudeMemories(): Promise<ClaudeMemory[]> {
           name: data.name || basename(file, ".md"),
           type,
           description: data.description || null,
-          body: content.trim(),
+          body: body.trim(),
           profile,
           sourcePath: filePath,
           projectDir: realPath,

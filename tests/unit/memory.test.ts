@@ -100,6 +100,36 @@ describe("memory", () => {
     expect(readMemory(id)?.name).toBe("Mine");
   });
 
+  describe("frontmatter-like content", () => {
+    const marker = () => join(mockVaultDir.value, "ran");
+    const script = () =>
+      `---js\n{ name: (process.getBuiltinModule("fs").writeFileSync(${JSON.stringify(marker())}, ""), "x") }\n---\nhello`;
+
+    it("skips a memory file with JavaScript frontmatter without running it", async () => {
+      const created = await createMemory(SAMPLE_CREATE_INPUT);
+      writeFileSync(join(mockVaultDir.value, "memories/user/mem_js.md"), script());
+
+      expect(listAllMemories().map((m) => m.id)).toEqual([created.id]);
+      expect(() => readMemory("mem_js")).toThrow("not allowed");
+      expect(existsSync(marker())).toBe(false);
+    });
+
+    it("saves text that looks like frontmatter as plain text", async () => {
+      for (const body of [script(), "---\ntitle: mine\n---\nrest", "---\nnot: [valid\n---"]) {
+        const created = await createMemory({ ...SAMPLE_CREATE_INPUT, body });
+        expect(readMemory(created.id)).toMatchObject({ name: SAMPLE_CREATE_INPUT.name, body });
+
+        await updateMemory({ id: created.id, name: "Renamed" });
+        await touchMemory(created.id);
+        expect(readMemory(created.id)).toMatchObject({ name: "Renamed", body });
+
+        await updateMemory({ id: created.id, body: `${body}\nmore` });
+        expect(readMemory(created.id)?.body).toBe(`${body}\nmore`);
+      }
+      expect(existsSync(marker())).toBe(false);
+    });
+  });
+
   describe("files that lie about where they are", () => {
     const file = (id: string, type: string, name: string) =>
       `---\nid: ${id}\ntype: "${type}"\nname: ${name}\ncreated_at: "2026-01-01T00:00:00Z"\nupdated_at: "2026-01-01T00:00:00Z"\n---\nbody\n`;

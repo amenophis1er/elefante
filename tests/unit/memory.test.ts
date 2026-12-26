@@ -309,7 +309,7 @@ describe("memory", () => {
         expect(readFileSync(path(id), "utf-8")).not.toMatch(/access/);
       }
       expect(readMemory("mem_old")?.access_count).toBe(8);
-      expect(readMemory("mem_old2")).toMatchObject({ access_count: 7, last_accessed_at: "2026-01-02T00:00:00Z" });
+      expect(readMemory("mem_old2")).toMatchObject({ access_count: 7, last_accessed_at: "2026-01-02T00:00:00.000Z" });
     });
 
     it("logs every change with enough to bring a deleted memory back", async () => {

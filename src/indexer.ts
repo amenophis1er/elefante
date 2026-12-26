@@ -1,8 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Memory, MemoryMeta, MemoryType, SearchResult } from "./types.js";
 import { readAccess, snapshot, transaction, withIndex } from "./local-state.js";
-import { listMemoryFiles, memoryToMeta, parseMemoryFile, readMemory, touchMemory } from "./memory.js";
-import { readVaultFile } from "./vault.js";
+import { listMemoryFiles, listMisplacedFiles, memoryToMeta, readMemory, readMemoryFile, touchMemory, type SkippedFile } from "./memory.js";
 
 // --- Stop words ---
 
@@ -164,7 +163,10 @@ function extractTerms(memory: Memory): Record<string, Iterable<string>> {
 /** Brings the index in line with the Markdown files, however they were changed. */
 function refresh(db: DatabaseSync, everything = false): void {
   const files = listMemoryFiles();
-  const rows = db.prepare("SELECT path, stamp FROM memories").all() as { path: string; stamp: string }[];
+  const rows = db.prepare("SELECT path, stamp FROM memories UNION ALL SELECT path, stamp FROM unreadable").all() as {
+    path: string;
+    stamp: string;
+  }[];
   const indexed = new Map(rows.map((r) => [r.path, r.stamp]));
 
   const outdated = files.filter((f) => everything || indexed.get(f.path) !== f.stamp);
@@ -172,27 +174,32 @@ function refresh(db: DatabaseSync, everything = false): void {
   const gone = [...indexed.keys()].filter((path) => !present.has(path));
   if (outdated.length === 0 && gone.length === 0) return;
 
+  const unreadable: { path: string; stamp: string; reason: string }[] = [];
   const entries = outdated.flatMap(({ path, type, id, stamp }) => {
     try {
-      const memory = parseMemoryFile(readVaultFile(path), type, id);
+      const memory = readMemoryFile(path, type, id);
       return [{ path, stamp, meta: JSON.stringify(memoryToMeta(memory)), terms: extractTerms(memory) }];
-    } catch {
-      gone.push(path); // malformed, so it can't be found until it is fixed
+    } catch (err) {
+      unreadable.push({ path, stamp, reason: String((err as Error).cause ?? err) });
       return [];
     }
   });
 
   const deletePostings = db.prepare("DELETE FROM postings WHERE doc = (SELECT doc FROM memories WHERE path = ?)");
   const deleteMemory = db.prepare("DELETE FROM memories WHERE path = ?");
+  const deleteUnreadable = db.prepare("DELETE FROM unreadable WHERE path = ?");
+  const addUnreadable = db.prepare("INSERT OR REPLACE INTO unreadable (path, stamp, reason) VALUES (?, ?, ?)");
   const addMemory = db.prepare("INSERT INTO memories (path, stamp, meta) VALUES (?, ?, ?)");
   const addPosting = db.prepare("INSERT OR IGNORE INTO postings (term, field, doc) VALUES (?, ?, ?)");
 
   transaction(db, () => {
-    if (everything) db.exec("DELETE FROM postings; DELETE FROM memories;");
-    for (const path of [...gone, ...entries.map((e) => e.path)]) {
+    if (everything) db.exec("DELETE FROM postings; DELETE FROM memories; DELETE FROM unreadable;");
+    for (const path of [...gone, ...outdated.map((f) => f.path)]) {
       deletePostings.run(path);
       deleteMemory.run(path);
+      deleteUnreadable.run(path);
     }
+    for (const { path, stamp, reason } of unreadable) addUnreadable.run(path, stamp, reason);
     for (const { path, stamp, meta, terms } of entries) {
       const doc = addMemory.run(path, stamp, meta).lastInsertRowid;
       for (const [field, words] of Object.entries(terms)) {
@@ -205,6 +212,24 @@ function refresh(db: DatabaseSync, everything = false): void {
 /** Builds the index again from the Markdown files. Only needed if it is ever wrong. */
 export async function rebuildIndex(): Promise<void> {
   withIndex((db) => refresh(db, true));
+}
+
+/** Files in the memory folders that are not used as memories, so nobody wonders where they are. */
+export function listSkippedFiles(): SkippedFile[] {
+  const skipped: SkippedFile[] = [];
+  listMemoryFiles(skipped);
+  const unreadable = withIndex((db) => {
+    refresh(db);
+    return db.prepare("SELECT path, reason FROM unreadable ORDER BY path").all() as unknown as SkippedFile[];
+  });
+  return [...skipped, ...listMisplacedFiles(), ...unreadable.map((file) => ({ ...file }))];
+}
+
+export function countMemories(): number {
+  return withIndex((db) => {
+    refresh(db);
+    return (db.prepare("SELECT count(*) AS count FROM memories").get() as { count: number }).count;
+  });
 }
 
 function loadMetas(db: DatabaseSync): Map<number, MemoryMeta> {
@@ -315,7 +340,7 @@ export async function search(
 
     // Recency boost
     const ageMs = nowMs - new Date(meta.updated_at).getTime();
-    const recencyFactor = Math.max(0, 1 - ageMs / thirtyDaysMs);
+    const recencyFactor = Math.min(1, Math.max(0, 1 - ageMs / thirtyDaysMs)); // a date can be in the future
     let score = rawScore * (1 + 0.1 * recencyFactor);
 
     // Importance boost

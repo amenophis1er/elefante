@@ -7,7 +7,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
-import { search, listMemories } from "./indexer.js";
+import { search, listMemories, listSkippedFiles } from "./indexer.js";
+import { describeSkippedFiles } from "./memory.js";
 import { isInitialized, getConfig } from "./vault.js";
 import { flushBatch, pull, sync } from "./sync.js";
 import { buildContext } from "./context.js";
@@ -40,6 +41,8 @@ export async function startMcpServer(): Promise<void> {
   const detectedProfile = await detectProfile();
   const contextBlock = buildContext({ profile: detectedProfile ?? undefined });
 
+  const skippedNote = noteSkippedFiles();
+
   const profileNote = detectedProfile
     ? `Current project profile: "${detectedProfile}". Memories written without an explicit profile will be scoped to this project. Use profile: "global" to store a memory that applies everywhere.`
     : "No project detected. Memories will be stored globally.";
@@ -62,6 +65,7 @@ export async function startMcpServer(): Promise<void> {
         "Here is the current memory context loaded from the vault:",
         "",
         contextBlock,
+        ...(skippedNote ? ["", `${skippedNote}\nTell the user about it if they miss a memory or ask about their vault.`] : []),
       ].join("\n"),
     }
   );
@@ -176,16 +180,18 @@ export async function startMcpServer(): Promise<void> {
       try {
         const resolvedProfile = resolveProfileFilter(profile, detectedProfile);
         const metas = listMemories({ type, profile: resolvedProfile, sort }, limit, offset);
+        const skippedNote = noteSkippedFiles();
+        const note = skippedNote ? `\n\n${skippedNote}` : "";
         if (metas.length === 0) {
           return {
-            content: [{ type: "text" as const, text: "No memories found." }],
+            content: [{ type: "text" as const, text: `No memories found.${note}` }],
           };
         }
         const text = metas
           .map((m) => `- [${m.type}] **${m.name}** (${m.id})${m.description ? ` — ${m.description}` : ""}`)
           .join("\n");
         return {
-          content: [{ type: "text" as const, text: `${metas.length} memories:\n\n${text}` }],
+          content: [{ type: "text" as const, text: `${metas.length} memories:\n\n${text}${note}` }],
         };
       } catch (err) {
         return errorResult(`List failed: ${err instanceof Error ? err.message : err}`);
@@ -299,6 +305,15 @@ export async function startMcpServer(): Promise<void> {
   };
   process.once("SIGINT", cleanup);
   process.once("SIGTERM", cleanup);
+}
+
+/** Files that people may be missing. A problem with them must not stop anything else. */
+function noteSkippedFiles(): string | null {
+  try {
+    return describeSkippedFiles(listSkippedFiles());
+  } catch {
+    return null;
+  }
 }
 
 /**

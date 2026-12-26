@@ -3,8 +3,8 @@
 import { createRequire } from "node:module";
 import { Command } from "commander";
 import { VaultBusyError } from "./lock.js";
-import { createMemory, readMemory, deleteMemory, updateMemory } from "./memory.js";
-import { search, listMemories, rebuildIndex } from "./indexer.js";
+import { createMemory, describeSkippedFiles, readMemory, deleteMemory, updateMemory, type SkippedFile } from "./memory.js";
+import { countMemories, search, listMemories, listSkippedFiles, rebuildIndex } from "./indexer.js";
 import { listChanges } from "./local-state.js";
 import { flushBatch, sync } from "./sync.js";
 import * as vault from "./vault.js";
@@ -56,7 +56,19 @@ program
       console.log(`Sync:      none, this computer only`);
     }
     if (status.problem) console.log(`Problem:   ${status.problem}. Run \`elefante sync\` to repair it or see what to do.`);
-    console.log(`Memories:  ${status.memoriesCount}`);
+    let skipped: SkippedFile[] = [];
+    let count = status.memoriesCount;
+    try {
+      skipped = listSkippedFiles();
+      count = countMemories();
+    } catch (err) {
+      console.log(`Index:     not available. ${err instanceof Error ? err.message : err}`);
+    }
+    console.log(`Memories:  ${count}`);
+    if (skipped.length > 0) {
+      console.log(`\nNot used as memories:`);
+      for (const { path, reason } of skipped) console.log(`  ${path}: ${reason}`);
+    }
   });
 
 program
@@ -77,6 +89,7 @@ program
       parseLimit(opts.limit, 20)
     );
 
+    printSkippedFiles();
     if (metas.length === 0) {
       console.log("No memories found.");
       return;
@@ -104,6 +117,7 @@ program
       parseLimit(opts.limit, 20)
     );
 
+    printSkippedFiles();
     if (results.length === 0) {
       console.log("No memories found.");
       return;
@@ -217,6 +231,7 @@ program
     ensureInit();
     await rebuildIndex();
     console.log("Index rebuilt.");
+    printSkippedFiles();
   });
 
 program
@@ -269,6 +284,11 @@ program
   .action(async () => {
     await startMcpServer();
   });
+
+function printSkippedFiles(): void {
+  const note = describeSkippedFiles(listSkippedFiles());
+  if (note) console.error(`${note}\n`);
+}
 
 function ensureInit(): void {
   if (!vault.isInitialized()) {

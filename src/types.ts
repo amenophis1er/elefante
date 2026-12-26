@@ -93,8 +93,10 @@ export function isValidMemoryId(id: string): boolean {
   return memoryIdSchema.safeParse(id).success;
 }
 
+export const MAX_NAME_LENGTH = 100;
+
 export const createMemorySchema = z.object({
-  name: z.string().min(1).max(100),
+  name: z.string().min(1).max(MAX_NAME_LENGTH),
   type: z.enum(MEMORY_TYPES),
   body: z.string().min(1),
   description: z.string().max(200).optional(),
@@ -105,7 +107,7 @@ export const createMemorySchema = z.object({
 
 export const updateMemorySchema = z.object({
   id: memoryIdSchema,
-  name: z.string().min(1).max(100).optional(),
+  name: z.string().min(1).max(MAX_NAME_LENGTH).optional(),
   type: z.enum(MEMORY_TYPES).optional(),
   body: z.string().min(1).optional(),
   description: z.string().max(200).optional(),

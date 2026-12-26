@@ -193,7 +193,25 @@ Implementations MUST NOT follow symbolic links inside the vault.
 
 **Rationale:** Using IDs as filenames (rather than slugified names) avoids rename conflicts, ensures uniqueness, and decouples the filename from mutable metadata. The name/title is stored in frontmatter and is editable without renaming the file.
 
-### 3.5 Memory Lifecycle
+### 3.5 Files Edited by Hand
+
+People may edit memory files, so an implementation MUST accept any YAML value in any field, and MUST NOT stop because of one file:
+
+| In the file | Read as |
+|---|---|
+| A date without quotes | ISO 8601 text |
+| A date and time without a time zone | UTC |
+| `created_at` or `updated_at` missing or not a date | The other one, or the file's own modification time |
+| `name` missing | The first line of the text, or the ID |
+| `tags` as text | A list, split at commas |
+| Numbers and other values where text is expected | Text, with numbers as they are written: the tag `3.10` is not `3.1` |
+| `profile: global` | No profile |
+
+A file in a memory folder that can't be used, because its frontmatter is not valid YAML it is not UTF-8 text, or its name is not a memory ID, MUST be reported with its path and the reason. It MUST NOT hide other memories. YAML aliases can make a tiny file stand for gigabytes of text, so an implementation MUST refuse a file whose fields hold far more than the file does.
+
+An update MUST keep fields it does not know, and SHOULD keep them as they are written. Comments next to known fields may be lost.
+
+### 3.6 Memory Lifecycle
 
 ```
 Created → Active → (Accessed)* → Updated → ... → Deleted
@@ -637,7 +655,7 @@ Elefante uses client-side trigram + keyword search, not embeddings. This is a de
 
 ### 9.2 Index Generation
 
-The index is built from the files in `memories/`, by parsing their frontmatter and body. For each file it stores the metadata for listing and filtering, and the trigram and keyword posting lists for search. A file that can't be parsed is left out until it is fixed.
+The index is built from the files in `memories/`, by parsing their frontmatter and body. For each file it stores the metadata for listing and filtering, and the trigram and keyword posting lists for search. A file that can't be parsed is left out until it is fixed, and reported (Section 3.5).
 
 ### 9.3 Trigram Extraction
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { parseFrontmatter, stringifyFrontmatter } from "../../src/frontmatter.js";
+import { parseFrontmatter, stringifyFrontmatter, updateFrontmatter } from "../../src/frontmatter.js";
 
 const flags = globalThis as { frontmatterRan?: boolean };
 const CODE = "{ name: (globalThis.frontmatterRan = true) }";
@@ -43,5 +43,28 @@ describe("frontmatter", () => {
       expect(parseFrontmatter(file)).toEqual({ data: { name: "x", note: "a\n---\nb" }, body });
     }
     expect(flags.frontmatterRan).toBeUndefined();
+  });
+});
+
+describe("updateFrontmatter", () => {
+  const update = (frontmatter: string) => {
+    const text = updateFrontmatter(`---\n${frontmatter}\n---\nold\n`, "new\n---\ntext", { name: "New", tags: ["a"] }, (f) => ["name", "tags"].includes(f));
+    return { text, ...parseFrontmatter(text) };
+  };
+
+  it.each([
+    ["name: x\nversion: 3.10\nbuild: 007\nwhen: 12:30", "version: 3.10\nbuild: 007\nwhen: 12:30\n---\n"],
+    ["note: |\n  a\n  ---\n  name: Injected\nname: x", "note: |\n  a\n  ---\n  name: Injected\n---\n"],
+    ["'name': x\n\"other: key\": 1", '"other: key": 1\n---\n'],
+  ])("keeps unknown fields as written: %j", (frontmatter, kept) => {
+    const { text, data, body } = update(frontmatter);
+    expect(text).toContain(kept);
+    expect(data).toMatchObject({ name: "New", tags: ["a"] });
+    expect(body.trim()).toBe("new\n---\ntext");
+  });
+
+  it("keeps their values when an alias refers to a field that changed", () => {
+    expect(update("name: &n Old\nalso: *n").data).toEqual({ name: "New", tags: ["a"], also: "Old" });
+    expect(update("base: &b { name: Merged, extra: 1 }\n<<: *b").data).toMatchObject({ name: "New", extra: 1 });
   });
 });

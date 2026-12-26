@@ -14,7 +14,7 @@ import type { Memory } from "./types.js";
  * - lock.db: always empty. See lock.ts.
  */
 
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 const INDEX_SCHEMA = `
   CREATE TABLE memories (
     doc INTEGER PRIMARY KEY,
@@ -29,6 +29,11 @@ const INDEX_SCHEMA = `
     PRIMARY KEY (term, field, doc)
   ) WITHOUT ROWID;
   CREATE INDEX postings_doc ON postings (doc);
+  CREATE TABLE unreadable (
+    path TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL,
+    reason TEXT NOT NULL
+  );
 `;
 
 const STATE_VERSION = 1;
@@ -104,7 +109,7 @@ function open(file: string, version: number, schema: string, disposable: boolean
       if (found === version) return;
       if (found !== 0) {
         if (!disposable) throw new Error(`${path} was written by another version of Elefante`);
-        db.exec("DROP TABLE IF EXISTS postings; DROP TABLE IF EXISTS memories;");
+        db.exec("DROP TABLE IF EXISTS postings; DROP TABLE IF EXISTS memories; DROP TABLE IF EXISTS unreadable;");
       }
       db.exec(schema);
       db.exec(`PRAGMA user_version = ${version}`);
@@ -261,14 +266,18 @@ export interface Change {
   content: string;
 }
 
-export function recordChange(action: Change["action"], memory: Memory, content: string): void {
+export function recordChange(
+  action: Change["action"],
+  memory: Pick<Memory, "id" | "type"> & { name: string | null },
+  content: string
+): void {
   withState(undefined, (db) => {
     db.prepare("INSERT INTO changes (at, action, id, type, name, content) VALUES (?, ?, ?, ?, ?, ?)").run(
       new Date().toISOString(),
       action,
       memory.id,
       memory.type,
-      memory.name == null ? null : String(memory.name),
+      memory.name,
       content
     );
   });

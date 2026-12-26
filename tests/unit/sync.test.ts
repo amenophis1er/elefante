@@ -368,6 +368,14 @@ describe("one device", () => {
       expectInSync();
     });
 
+    it("can commit a batch while other saves are running", async () => {
+      await add("First");
+      await Promise.all([flushBatch(), add("Second"), flushBatch(), add("Third"), sync(), flushBatch()]);
+      await flushBatch();
+      expectInSync();
+      expect(names()).toEqual(["First", "Second", "Third"]);
+    });
+
     it("doesn't commit where the batch would be lost", async () => {
       await add("One");
       git("checkout", "-q", "--detach");

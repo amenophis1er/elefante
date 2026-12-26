@@ -1,11 +1,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseFrontmatter } from "./frontmatter.js";
 import { keepAccess } from "./local-state.js";
+import { inLine, withPushLock, withVaultLock } from "./lock.js";
 import type { SyncResult } from "./types.js";
 import {
   commit,
+  deleteVaultFile,
   findGitProblem,
   getConfig,
   getGitStatus,
@@ -13,23 +16,19 @@ import {
   gitPaths,
   gitSucceeds,
   isRebasing,
+  readVaultBytes,
   readVaultFile,
   usesGit,
   vaultFileExists,
+  writeVaultFile,
   type GitStatus,
 } from "./vault.js";
 
 // Every function here works on a vault without Git too, where there is nothing to do.
 
-// --- Lock ---
-
-let lastInLine: Promise<unknown> = Promise.resolve();
-
-/** One Git operation at a time in this process: a sync must not run in the middle of a save. */
+/** A sync must not run in the middle of a save, in this process or another. */
 function withLock<T>(fn: () => Promise<T>): Promise<T> {
-  const result = lastInLine.then(fn);
-  lastInLine = result.catch(() => {});
-  return result;
+  return inLine(() => withVaultLock(fn));
 }
 
 // --- Leftovers of v0.1, which kept its index and access counters in the vault ---
@@ -209,11 +208,54 @@ async function findRemote(branch: string): Promise<string | null> {
   return remotes.includes("origin") ? "origin" : remotes[0];
 }
 
+// A remote that doesn't answer can't take forever. Someone waits for a save, while a sync
+// may have a lot to bring in or send.
+const SAVE_LIMIT_MS = 15_000;
+const SYNC_LIMIT_MS = 60_000;
+
+const fetchFrom = (remote: string, limitMs: number) => git(["fetch", "-q", remote], limitMs).then(() => {});
+
+const collided = (err: unknown) => messageOf(err).includes("cannot lock ref");
+
+/** Another process can be sending or fetching at the same time. That doesn't mean we are offline. */
+async function fetchAgain(remote: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetchFrom(remote, SAVE_LIMIT_MS);
+    } catch (err) {
+      if (!collided(err) || attempt === 10) throw err;
+      await sleep(50 + Math.random() * 100);
+    }
+  }
+}
+
+/**
+ * Fetches without holding the lock, since that only adds to what Git knows about the remote.
+ * Returns how it went, or null when it is better done under the lock.
+ */
+async function fetchAhead(limitMs: number): Promise<(() => Promise<void>) | null> {
+  try {
+    if (!usesGit() || isRebasing()) return null;
+    const { branch } = await getGitStatus();
+    const remote = branch && (await findRemote(branch));
+    if (!remote) return null;
+    try {
+      await fetchFrom(remote, limitMs);
+      return async () => {};
+    } catch (err) {
+      if (collided(err)) return null; // another process is fetching too
+      return () => Promise.reject(err);
+    }
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Brings in the remote's changes. "offline" leaves the vault usable; "conflict" and "error"
  * mean that saving would only add to the problem.
  */
-async function pullNow(): Promise<SyncResult> {
+async function pullNow(fetched: (() => Promise<void>) | null = null): Promise<SyncResult> {
   if (!usesGit()) return { status: "ok", message: "This vault is only on this computer" };
   try {
     let status = await getGitStatus();
@@ -244,7 +286,7 @@ async function pullNow(): Promise<SyncResult> {
     const remote = await findRemote(status.branch!);
     if (!remote) return { status: "ok", message: "No Git remote is set up, so there is nothing to sync with" };
     try {
-      await git(["fetch", "-q", remote]);
+      await (fetched ? fetched() : fetchAgain(remote));
     } catch (err) {
       return { status: "offline", message: messageOf(err) };
     }
@@ -289,31 +331,21 @@ async function pullNow(): Promise<SyncResult> {
 
 // --- Push ---
 
-async function pushNow(): Promise<void> {
-  if (!usesGit()) return;
-  const { branch, ahead } = await getGitStatus();
-  if (branch === null || ahead === 0) return;
-  const remote = await findRemote(branch);
-  if (!remote) return;
-  await git(ahead === null ? ["push", "-q", "-u", remote, "HEAD"] : ["push", "-q"]);
-}
-
-async function syncNow(): Promise<SyncResult> {
-  let result = await pullNow();
-  if (result.status !== "ok") return result;
-  try {
-    await pushNow();
-  } catch {
-    // Another device may have pushed in between
-    result = await pullNow();
-    if (result.status !== "ok") return result;
-    try {
-      await pushNow();
-    } catch (err) {
-      return { status: "offline", message: messageOf(err) };
-    }
-  }
-  return result;
+/** Call this without the vault's lock: a slow remote must not stop other processes from saving. */
+async function push(limitMs: number): Promise<void> {
+  const hasWork = async () => {
+    if (!usesGit()) return null;
+    const { branch, ahead } = await getGitStatus();
+    // "Nothing to send" would be wrong: the branch is only away while another process pulls
+    if (branch === null || isRebasing()) throw new Error("Another process is updating the vault");
+    const remote = ahead !== 0 && (await findRemote(branch));
+    return remote ? { remote, isNew: ahead === null } : null;
+  };
+  if (!(await hasWork())) return;
+  await withPushLock(limitMs, async () => {
+    const work = await hasWork(); // the process that had the lock may have sent this too
+    if (work) await git(work.isNew ? ["push", "-q", "-u", work.remote, "HEAD"] : ["push", "-q"], limitMs);
+  });
 }
 
 // --- Batched commits ---
@@ -362,65 +394,146 @@ async function commitPending(): Promise<void> {
 
 // --- Public operations ---
 
-export function flushBatch(): Promise<void> {
-  return withLock(async () => {
+export async function flushBatch(): Promise<void> {
+  let committed = false;
+  await inLine(async () => {
     if (pendingFiles.size === 0) return;
-    await commitPending();
-    await pushNow().catch(() => {}); // the background sync retries
+    await withVaultLock(commitPending);
+    committed = true;
   });
+  if (committed) await push(SAVE_LIMIT_MS).catch(() => {}); // the background sync retries
 }
 
-async function afterPending(fn: () => Promise<SyncResult>): Promise<SyncResult> {
-  try {
+/** Never throws: a vault that is busy or can't sync can still be read. */
+export async function pull(limitMs = SAVE_LIMIT_MS): Promise<SyncResult> {
+  const fetched = await fetchAhead(limitMs);
+  return withLock(async () => {
     await commitPending();
-  } catch (err) {
-    return { status: "error", message: messageOf(err) };
-  }
-  return fn();
-}
-
-export function pull(): Promise<SyncResult> {
-  return withLock(() => afterPending(pullNow));
+    return pullNow(fetched);
+  }).catch((err) => ({ status: "error", message: messageOf(err) }));
 }
 
 /** Pull, then push. */
-export function sync(): Promise<SyncResult> {
-  return withLock(() => afterPending(syncNow));
+export async function sync(): Promise<SyncResult> {
+  let result = await pull(SYNC_LIMIT_MS);
+  if (result.status !== "ok") return result;
+  try {
+    await push(SYNC_LIMIT_MS);
+  } catch {
+    // Another device may have pushed in between
+    result = await pull(SYNC_LIMIT_MS);
+    if (result.status !== "ok") return result;
+    try {
+      await push(SYNC_LIMIT_MS);
+    } catch (err) {
+      return { status: "offline", message: messageOf(err) };
+    }
+  }
+  return result;
+}
+
+export interface Save<T> {
+  result: T;
+  message: string;
+  /** The new content of each file, or null to delete it. */
+  files: Record<string, string | null>;
+  /** Called once the save can no longer fail. */
+  onSaved?: () => void;
 }
 
 /**
- * Runs a save: brings the vault up to date, lets `write` change files, then commits them.
- * Throws without calling `write` when the vault is stuck, because the commit would be lost.
- * `write` returns null when there turned out to be nothing to save.
+ * Changes the files. Returns a function that puts back what was there, and returns a warning
+ * when it can't.
  */
-export function saveToVault<T>(
-  write: () => { result: T; message: string; files: string[] } | null
+function writeFiles(files: Save<unknown>["files"]): () => string {
+  const before: [string, Buffer | null][] = [];
+  const set = (path: string, content: string | Buffer | null) =>
+    content === null ? deleteVaultFile(path) : writeVaultFile(path, content);
+  // Deletions come last, so a memory that moves is never without a file
+  const deletionsLast = <C>(entries: [string, C | null][]) =>
+    [...entries].sort(([, a], [, b]) => Number(a === null) - Number(b === null));
+  const undo = () => {
+    const lost: string[] = [];
+    for (const [path, content] of deletionsLast(before)) {
+      if (content === null && lost.length > 0) continue; // it may be the only copy left
+      try {
+        set(path, content);
+      } catch {
+        // A file that can't be written may never have changed
+        const now = readVaultBytes(path);
+        if (content === null ? now !== null : !now?.equals(content)) lost.push(path);
+      }
+    }
+    return lost.length > 0 ? ` These files could not be put back: ${lost.join(", ")}. Any new version was kept.` : "";
+  };
+  try {
+    for (const [path, content] of deletionsLast(Object.entries(files))) {
+      const old = readVaultBytes(path);
+      before.push([path, old]);
+      set(path, content);
+    }
+  } catch (err) {
+    const warning = undo();
+    throw warning ? new Error(`${messageOf(err)}.${warning}`) : err;
+  }
+  return undo;
+}
+
+/**
+ * Runs a save: brings the vault up to date, asks `prepare` what to change, then writes and
+ * commits it. When this throws, the vault is as it was before, so trying again is safe.
+ * `prepare` returns null when there turned out to be nothing to save.
+ */
+export async function saveToVault<T>(
+  prepare: () => Save<T> | null
 ): Promise<T | null> {
-  return withLock(async () => {
-    const batching = pendingFiles.size > 0 && !batchFailed && !isRebasing();
-    if (batching) {
-      await requireHealthyGit();
-    } else {
-      await commitPending();
-      const pulled = await pullNow();
-      if (pulled.status === "conflict" || pulled.status === "error") {
-        throw new Error(`Nothing was saved, because the vault can't sync. ${pulled.message}`);
-      }
-    }
-
-    const saved = write();
-    if (!saved) return null;
-
-    if (usesGit()) {
-      if (getConfig().sync.commit_strategy === "batched") {
-        for (const file of saved.files) pendingFiles.add(file);
-        pendingMessages.push(saved.message);
-        scheduleBatch();
-      } else {
-        await commit(saved.message, saved.files);
-        await pushNow().catch(() => {}); // offline, or another device was faster: the next sync retries
-      }
-    }
-    return saved.result;
+  const batching = () => pendingFiles.size > 0 && !batchFailed && !isRebasing();
+  const { result, send } = await inLine(async () => {
+    const fetched = batching() ? null : await fetchAhead(SAVE_LIMIT_MS);
+    return withVaultLock(() => saveNow(prepare, batching(), fetched));
   });
+  if (send) await push(SAVE_LIMIT_MS).catch(() => {}); // the next sync retries
+  return result;
+}
+
+async function saveNow<T>(
+  prepare: () => Save<T> | null,
+  batching: boolean,
+  fetched: (() => Promise<void>) | null
+): Promise<{ result: T | null; send: boolean }> {
+  let online = true;
+  if (batching) {
+    await requireHealthyGit();
+  } else {
+    await commitPending();
+    const pulled = await pullNow(fetched);
+    if (pulled.status === "conflict" || pulled.status === "error") {
+      throw new Error(`Nothing was saved, because the vault can't sync. ${pulled.message}`);
+    }
+    online = pulled.status !== "offline";
+  }
+
+  const save = prepare();
+  if (!save) return { result: null, send: false };
+  const paths = Object.keys(save.files);
+  const batched = usesGit() && getConfig().sync.commit_strategy === "batched";
+
+  const undo = writeFiles(save.files);
+  if (usesGit() && !batched) {
+    try {
+      await commit(save.message, paths);
+    } catch (err) {
+      const warning = undo();
+      await git(["reset", "-q", "--", ...paths]).catch(() => {}); // it may have been staged already
+      throw new Error(`${warning ? "The save failed" : "Nothing was saved"}, because Git could not commit it. ${messageOf(err)}${warning}`);
+    }
+  }
+  save.onSaved?.();
+
+  if (batched) {
+    for (const path of paths) pendingFiles.add(path);
+    pendingMessages.push(save.message);
+    scheduleBatch();
+  }
+  return { result: save.result, send: online && !batched };
 }

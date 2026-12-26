@@ -2,6 +2,7 @@
 
 import { createRequire } from "node:module";
 import { Command } from "commander";
+import { VaultBusyError } from "./lock.js";
 import { createMemory, readMemory, deleteMemory, updateMemory } from "./memory.js";
 import { search, listMemories, rebuildIndex } from "./indexer.js";
 import { listChanges } from "./local-state.js";
@@ -298,7 +299,12 @@ function parseLimit(value: string, fallback: number): number {
 
 try {
   await program.parseAsync();
-  await flushBatch(); // a batched save would otherwise wait for a timer that never fires
+  // A batched save would otherwise wait for a timer that never fires
+  await flushBatch().catch((err) => {
+    // Its message says to try again, which would save it twice
+    const reason = err instanceof VaultBusyError ? "Another Elefante process is using the vault." : err instanceof Error ? err.message : err;
+    console.error(`Saved, but not committed yet. The next save or sync will do it. ${reason}`);
+  });
 } catch (err) {
   console.error(`Error: ${err instanceof Error ? err.message : err}`);
   process.exitCode = 1;

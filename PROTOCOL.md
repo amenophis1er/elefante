@@ -268,7 +268,7 @@ When a memory has `profile: proj_acme-api`, it is scoped to that profile. When `
 
 ### 4.4 Local State
 
-Each computer keeps two SQLite databases per vault, in `~/.elefante/state/{folder name}-{hash of the vault's path}/`. The `ELEFANTE_STATE_DIR` environment variable changes the parent folder.
+Each computer keeps its own SQLite databases per vault, in `~/.elefante/state/{folder name}-{hash of the vault's path}/`. The `ELEFANTE_STATE_DIR` environment variable changes the parent folder.
 
 | File | Contents | If deleted |
 |---|---|---|
@@ -583,7 +583,7 @@ This resource is read-only and auto-generated from the index.
 
 ### 8.1 Design Constraint
 
-Elefante is designed for **single-writer, single-user** scenarios. It is not a database. The expected usage pattern is one agent writing at a time, with occasional manual edits by the user.
+Elefante is designed for **one user** with a few agents. It is not a database: writes on one computer happen one at a time, and other devices see them after a sync.
 
 ### 8.2 Conflict Avoidance
 
@@ -592,7 +592,18 @@ The file-per-memory design means that two agents writing **different** memories 
 1. Two agents update the **same** memory simultaneously.
 2. An agent writes while the user is manually editing the same file in GitHub.
 
-### 8.3 Conflict Resolution
+### 8.3 Several Processes on One Computer
+
+Each agent session runs its own server, so several processes use the same vault. An implementation MUST let only one of them save or sync at a time:
+
+- A save holds a lock from before it reads the current files until its commit is made. A sync holds it while it changes files or commits.
+- Fetching and pushing SHOULD happen without that lock, so a slow remote stops nobody from saving. Here, a second lock (`push.db`) lets one process send at a time.
+- A process that can't get the lock within a time limit (30 seconds here, or `ELEFANTE_LOCK_WAIT_MS`) reports an error and changes nothing.
+- The lock MUST be released when its process ends, even in a crash. This implementation uses an SQLite lock on `lock.db` in the local state folder (Section 4), which the operating system releases.
+
+A save that fails MUST leave the vault as it was, so an agent can try again without creating a duplicate. In batched mode, this covers writing the files. The commit comes later, and is tried again if it fails.
+
+### 8.4 Conflict Resolution
 
 When the rebase in Section 5.7 stops on a conflict:
 

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installAgents, installPackage } from "../helpers/agents.js";
+import { installAgents, installPackage, pretendTerminal } from "../helpers/agents.js";
 import { createSandbox, finished } from "../helpers/cli.js";
 
 let box: ReturnType<typeof createSandbox>;
@@ -66,7 +66,7 @@ describe("elefante setup", () => {
     box.env.FAILING = "codex";
     const result = await box.run("setup", "--yes");
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("Codex is not connected");
+    expect(result.stderr).toContain("Codex was not connected");
     expect(result.stderr).toContain("codex is broken");
     expect(result.stdout).toContain("found by both");
     expect(connected().claude).toBeDefined();
@@ -114,7 +114,6 @@ describe("the copy that agents start", () => {
     const child = box.startNode(launcher(), "--version");
     return (await finished(child)).stdout.trim();
   };
-  const npmRuns = () => readFileSync(join(box.root, "npm.log"), "utf-8").trim().split("\n");
   const versions = () => readdirSync(home(".elefante", "app", "versions")).sort();
 
   it("is installed once, and updated without touching the agents' settings", async () => {
@@ -123,9 +122,9 @@ describe("the copy that agents start", () => {
     expect(await setup(first)).toMatchObject({ code: 0, stderr: "" });
     expect(await started()).toBe("7.0.0");
     const before = readFileSync(home(".claude.json"), "utf-8");
+    const installed = statSync(home(".elefante", "app", "versions", "7.0.0")).mtimeMs;
     await setup(first);
-    expect(npmRuns()).toHaveLength(1);
-    expect(npmRuns()[0]).toMatch(/--ignore-scripts.* elefante-mcp@7\.0\.0$/);
+    expect(statSync(home(".elefante", "app", "versions", "7.0.0")).mtimeMs).toBe(installed);
 
     rmSync(join(box.root, "npx-7.0.0"), { recursive: true }); // npx cleans up after itself
     expect(await setup(second)).toMatchObject({ code: 0, stderr: "" });
@@ -141,13 +140,97 @@ describe("the copy that agents start", () => {
     expect(await started()).toBe("7.2.0");
   });
 
+  it("needs nothing from where it was copied", async () => {
+    installAgents(box, "claude");
+    const cli = installPackage(box, "7.0.0");
+    // Something in a second version, needed by only one package
+    const modules = join(box.root, "npx-7.0.0", "node_modules");
+    const add = (path: string, manifest: object, code: string) => {
+      mkdirSync(join(modules, path), { recursive: true });
+      writeFileSync(join(modules, path, "package.json"), JSON.stringify({ main: "index.js", ...manifest }));
+      writeFileSync(join(modules, path, "index.js"), code);
+    };
+    add("shared", { version: "1.0.0" }, "module.exports = 1");
+    add("user", { version: "1.0.0", dependencies: { shared: "2" } }, "module.exports = require('shared')");
+    add("user/node_modules/shared", { version: "2.0.0", dependencies: { user: "1" } }, "module.exports = 2");
+    const manifest = join(modules, "elefante-mcp", "package.json");
+    const content = JSON.parse(readFileSync(manifest, "utf-8"));
+    writeFileSync(manifest, JSON.stringify({ ...content, dependencies: { ...content.dependencies, shared: "1", user: "1" } }));
+
+    expect(await setup(cli)).toMatchObject({ code: 0, stderr: "" });
+    rmSync(join(box.root, "npx-7.0.0"), { recursive: true });
+    const copy = home(".elefante", "app", "versions", "7.0.0", "node_modules");
+    const child = box.startNode("-p", `[require(${JSON.stringify(join(copy, "shared"))}), require(${JSON.stringify(join(copy, "user"))})].join()`);
+    expect((await finished(child)).stdout.trim()).toBe("1,2");
+    const doctor = await finished(box.startNode(launcher(), "doctor"));
+    expect(doctor).toMatchObject({ code: 0, stdout: expect.stringContaining("Claude Code is connected") });
+    // Only what it needs, not what else is there
+    expect(existsSync(join(copy, "commander"))).toBe(true);
+    expect(existsSync(join(copy, "vitest"))).toBe(false);
+  });
+
   it("stays as it was when an update fails", async () => {
     installAgents(box, "claude");
     await setup(installPackage(box, "7.0.0"));
     const next = installPackage(box, "7.1.0");
-    box.env.FAILING = "npm";
-    expect(await setup(next)).toMatchObject({ code: 1, stderr: expect.stringContaining("npm error network") });
+    const manifest = join(box.root, "npx-7.1.0", "node_modules", "elefante-mcp", "package.json");
+    const content = JSON.parse(readFileSync(manifest, "utf-8"));
+    writeFileSync(manifest, JSON.stringify({ ...content, dependencies: { ...content.dependencies, "not-there": "1" } }));
+    expect(await setup(next)).toMatchObject({ code: 1, stderr: expect.stringContaining("not-there is missing") });
     expect(await started()).toBe("7.0.0");
     expect(versions()).toEqual(["7.0.0"]);
+  });
+
+  it("can be installed by two setups at once", async () => {
+    installAgents(box);
+    const cli = installPackage(box, "7.0.0");
+    const results = await Promise.all([setup(cli), setup(cli), setup(cli)]);
+    for (const result of results) expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(await started()).toBe("7.0.0");
+    expect(versions()).toEqual(["7.0.0"]);
+  });
+});
+
+describe("the questions", () => {
+  const answer = async (text: string, ...args: string[]) => {
+    const child = box.start(...args);
+    child.stdin.end(text);
+    return finished(child);
+  };
+
+  beforeEach(() => {
+    installAgents(box, "claude", "codex", "pi");
+    pretendTerminal(box);
+    const folder = home(".claude", "projects", "-nowhere", "memory");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "a.md"), "---\nname: Tea\nmetadata:\n  type: user\n---\nLikes tea.\n");
+  });
+
+  it("let people choose, also when they type ahead", async () => {
+    // Connect? choose: Claude yes, Codex no, Pi yes. Allow? yes. Copy? yes
+    expect(await answer("choose\ny\nn\n\n\ny\n", "setup")).toMatchObject({ code: 0, stderr: "" });
+    const { claude, codex, pi } = connected();
+    expect([claude, codex, pi].map(Boolean)).toEqual([true, false, true]);
+    expect(json(".claude", "settings.json").permissions.allow).toHaveLength(6);
+    expect((await box.run("list")).stdout).toContain("Tea");
+  });
+
+  it("change nothing after a no", async () => {
+    expect(await answer("n\n", "setup")).toMatchObject({ code: 0, stdout: expect.stringContaining("Nothing was connected") });
+    expect(Object.values(connected()).filter(Boolean)).toEqual([]);
+    // Neither allowed nor copied
+    expect(await answer("y\nn\nn\n", "setup")).toMatchObject({ code: 0 });
+    expect(existsSync(settings())).toBe(false);
+    expect((await box.run("list")).stdout).toContain("No memories");
+    expect(await answer("n\n", "disconnect")).toMatchObject({ code: 0, stdout: expect.stringContaining("Nothing was changed") });
+    expect(Object.values(connected()).filter(Boolean)).toHaveLength(3);
+  });
+
+  it.each([["the first", "", 0], ["allowing the tools", "y\n", 3], ["copying memories", "y\nn\n", 3]])("stop when people stop at %s", async (_, text, count) => {
+    const result = await answer(text, "setup"); // the end of the input, as with Ctrl+D
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^Error: Stopped[^\n]*\n$/);
+    expect(result.stdout).not.toContain("try it");
+    expect(Object.values(connected()).filter(Boolean)).toHaveLength(count);
   });
 });

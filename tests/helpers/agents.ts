@@ -87,10 +87,7 @@ function writeProgram(path: string, code: string): void {
   chmodSync(path, 0o755);
 }
 
-/**
- * Puts the program where npx puts it, and a stand-in for npm on the PATH that installs the same
- * files. Returns the path of the program.
- */
+/** Puts the program and what it needs where npx puts them. Returns the path of the program. */
 export function installPackage(box: Box, version: string): string {
   const source = dirname(dirname(inject("cliPath")));
   const folder = join(box.root, `npx-${version}`, "node_modules");
@@ -100,16 +97,10 @@ export function installPackage(box: Box, version: string): string {
   cpSync(source, join(folder, "elefante-mcp"), { recursive: true });
   const manifest = join(folder, "elefante-mcp", "package.json");
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf-8")), version }));
-  writeProgram(
-    join(box.root, "bin", "npm"),
-    `
-    const { appendFileSync, cpSync } = require("node:fs");
-    const { join } = require("node:path");
-    const args = process.argv.slice(2);
-    appendFileSync(${JSON.stringify(join(box.root, "npm.log"))}, args.join(" ") + "\\n");
-    if (process.env.FAILING === "npm") { console.error("npm error network"); process.exit(1); }
-    const version = args.at(-1).split("@")[1];
-    cpSync(join(${JSON.stringify(box.root)}, "npx-" + version, "node_modules"), join(args[args.indexOf("--prefix") + 1], "node_modules"), { recursive: true, verbatimSymlinks: true });`
-  );
   return join(folder, "elefante-mcp", "dist", "cli.js");
+}
+
+/** Makes the program believe that somebody is at the keyboard. */
+export function pretendTerminal(box: Box): void {
+  box.env.NODE_OPTIONS = "--import=data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true";
 }

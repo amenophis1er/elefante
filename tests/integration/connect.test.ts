@@ -52,11 +52,11 @@ describe("elefante connect and disconnect", () => {
   it("replaces an older entry, and keeps a private copy of the file", async () => {
     installAgents(box, "claude");
     delete box.env.ELEFANTE_VAULT_DIR;
-    const old = { type: "stdio", command: "npx", args: ["-y", "elefante-mcp", "mcp"], env: {} };
+    const old = { type: "stdio", command: "npx", args: ["-y", "elefante-mcp", "mcp"], env: { ELEFANTE_GITHUB_TOKEN: "mine" } };
     const text = JSON.stringify({ token: "secret", mcpServers: { elefante: old, other: { command: "x" } } });
     writeFileSync(home(".claude.json"), text);
-    expect(await box.run("connect", "--yes")).toMatchObject({ code: 0, stderr: "" });
-    expect(connected().claude.args).toEqual([launcher(), "mcp"]);
+    expect(await box.run("connect", "--yes")).toMatchObject({ code: 0, stderr: "", stdout: expect.stringContaining("replaces the entry") });
+    expect(connected().claude).toMatchObject({ args: [launcher(), "mcp"], env: { ELEFANTE_GITHUB_TOKEN: "mine" } });
     expect(json(".claude.json")).toMatchObject({ token: "secret", mcpServers: { other: { command: "x" } } });
     const backups = home(".elefante", "backups");
     const [copy] = readdirSync(backups);
@@ -81,6 +81,24 @@ describe("elefante connect and disconnect", () => {
     box.env.ELEFANTE_VAULT_DIR = join(box.root, "other");
     expect(await box.run("setup", "--yes")).toMatchObject({ code: 1, stderr: expect.stringContaining(`already uses another vault, ${box.vault}`) });
     expect(readFileSync(home(".claude.json"), "utf-8")).toBe(before);
+    expect(await box.run("doctor")).toMatchObject({ code: 1, stdout: expect.stringMatching(/uses another vault[\s\S]+disconnect claude/) });
+  });
+
+  it("takes the default vault for the same, named or not", async () => {
+    installAgents(box, "claude");
+    box.env.ELEFANTE_VAULT_DIR = home(".elefante", "vault");
+    await box.run("setup", "--yes");
+    expect(connected().claude.env).not.toHaveProperty("ELEFANTE_VAULT_DIR");
+    delete box.env.ELEFANTE_VAULT_DIR;
+    expect(await box.run("doctor")).toMatchObject({ code: 0, stdout: expect.not.stringContaining("another") });
+  });
+
+  it("cleans up after an agent that was disconnected by hand", async () => {
+    installAgents(box, "claude");
+    await box.run("setup", "--yes", "--allow-tools");
+    writeFileSync(home(".claude.json"), "{}");
+    expect(await box.run("disconnect", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Claude Code disconnected") });
+    expect(json(".claude", "settings.json")).toEqual({});
   });
 });
 
@@ -115,6 +133,7 @@ describe("allowing Claude Code to use the tools", () => {
     installAgents(box, "claude");
     mkdirSync(home(".claude"));
     writeFileSync(settings(), '{ "key": "secret", // comment\n}');
+    expect(await box.run("setup", "--yes")).toMatchObject({ code: 0, stderr: "" }); // it had no reason to look
     const result = await box.run("setup", "--yes", "--allow-tools");
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("not valid JSON");

@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { AGENTS, ALLOWED_TOOLS, BACKUPS_DIR, allowTools, areToolsAllowed, claudeSettings, connect, disconnect, isInstalled, isSame, manualSettings, wantedConnection, type Agent } from "./agents.js";
+import { AGENTS, ALLOWED_TOOLS, BACKUPS_DIR, allowTools, areToolsAllowed, claudeSettings, connect, disconnect, hasElefante, isInstalled, isWanted, manualSettings, wantedConnection, type Agent } from "./agents.js";
 import { VAULT_DIR } from "./auth.js";
 import { checkConnection, checkSharing } from "./check.js";
 import { importClaudeMemories } from "./import-claude.js";
 import { LAUNCHER, installLocalCopy, runningVersion } from "./local-copy.js";
+import { withSetupLock } from "./lock.js";
 import { init } from "./setup.js";
 import { flushBatch } from "./sync.js";
-import { ask, commandName, confirm, displayPath, isInteractive, joinNames } from "./terminal.js";
+import { StoppedError, ask, commandName, confirm, displayPath, isInteractive, joinNames } from "./terminal.js";
 
 const exec = promisify(execFile);
 
@@ -29,7 +30,7 @@ export async function setup(options: SetupOptions): Promise<boolean> {
   const { created } = await init();
   done(`${created ? "Vault created" : "Your vault is ready"} in ${displayPath(VAULT_DIR)}`);
   const { connected, ok } = await connectAgents([], options);
-  if (connected.some((a) => a.id === "claude")) await offerImport(options);
+  if (options.import || connected.some((a) => a.id === "claude")) await offerImport(options);
   if (connected.length > 0) printNextSteps(connected);
   return ok;
 }
@@ -52,7 +53,10 @@ export async function connectAgents(chosen: Agent[], options: SetupOptions): Pro
   let fresh = agents.filter((a) => !old.includes(a));
   if (fresh.length > 0) {
     console.log(`\nFound ${joinNames(fresh.map((a) => a.name))}. Connecting adds Elefante to ${fresh.length === 1 ? "this file" : "these files"}:`);
-    for (const agent of fresh) console.log(`  ${agent.name.padEnd(12)} ${displayPath(agent.settingsFile())}`);
+    for (const agent of fresh) {
+      const isThere = await agent.read().catch(() => null); // connecting it says why
+      console.log(`  ${agent.name.padEnd(12)} ${displayPath(agent.settingsFile())}${isThere ? " (replaces the entry that is there)" : ""}`);
+    }
     console.log(`They will start it from ${displayPath(LAUNCHER)}. Copies of the files as they are now go to ${displayPath(BACKUPS_DIR)}.\n`);
     if (!options.yes) fresh = await choose(fresh, "Connect");
   }
@@ -70,7 +74,7 @@ export async function disconnectAgents(chosen: Agent[], options: { yes?: boolean
   for (const agent of chosen.length > 0 ? chosen : AGENTS.filter(isInstalled)) {
     if (!isInstalled(agent)) throw new Error(`${agent.name} was not found on this computer.`);
     try {
-      if (chosen.length > 0 || (await agent.read())) agents.push(agent);
+      if (chosen.length > 0 || (await hasElefante(agent))) agents.push(agent);
     } catch (err) {
       failed(`${agent.name}: ${reason(err)}`);
       ok = false;
@@ -89,7 +93,8 @@ export async function disconnectAgents(chosen: Agent[], options: { yes?: boolean
       ok = false;
     }
   }
-  if (accepted.length > 0) console.log(`\nYour memories are still in ${displayPath(VAULT_DIR)}. Sessions that are open keep Elefante until you close them.`);
+  if (accepted.length === 0) console.log("Nothing was changed.");
+  else console.log(`\nYour memories are still in ${displayPath(VAULT_DIR)}. Sessions that are open keep Elefante until you close them.`);
   return ok;
 }
 
@@ -105,7 +110,7 @@ function requireAnswers(options: { yes?: boolean }): void {
 async function isConnected(agent: Agent): Promise<boolean> {
   try {
     const current = await agent.read();
-    return current !== null && isSame(current, wantedConnection());
+    return current !== null && isWanted(current);
   } catch {
     return false; // connecting it says why
   }
@@ -125,7 +130,7 @@ async function choose(agents: Agent[], verb: string): Promise<Agent[]> {
 }
 
 async function installCopy(): Promise<void> {
-  const version = await installLocalCopy();
+  const version = await withSetupLock(async () => installLocalCopy());
   if (version === "source") return done("Your agents use this copy of the source code");
   done(`Elefante ${version} is installed for your agents`);
   if (version !== runningVersion()) {
@@ -137,15 +142,21 @@ async function connectAll(agents: Agent[], options: SetupOptions): Promise<{ con
   await installCopy();
   const connected: Agent[] = [];
   for (const agent of agents) {
+    let isNew: boolean;
     try {
       const problem = await agent.problem?.();
       if (problem) throw new Error(problem);
-      const isNew = await connect(agent);
+      isNew = await connect(agent);
+    } catch (err) {
+      failed(`${agent.name} was not connected: ${reason(err)}`);
+      continue;
+    }
+    try {
       await checkConnection((await agent.read())!);
       done(`${agent.name} ${isNew ? "connected" : "works"}`);
       connected.push(agent);
     } catch (err) {
-      failed(`${agent.name} is not connected: ${reason(err)}`);
+      failed(`${agent.name} is connected, but can't use Elefante: ${reason(err)}`);
     }
   }
   if (connected.length === 0) return { connected, ok: false };
@@ -167,6 +178,7 @@ async function connectAll(agents: Agent[], options: SetupOptions): Promise<{ con
     try {
       await offerToAllowTools(options);
     } catch (err) {
+      if (err instanceof StoppedError) throw err;
       failed(`Claude Code will still ask before it uses Elefante: ${reason(err)}`);
       ok = false;
     }
@@ -175,16 +187,17 @@ async function connectAll(agents: Agent[], options: SetupOptions): Promise<{ con
 }
 
 async function offerToAllowTools(options: SetupOptions): Promise<void> {
-  if (options.allowTools === false || areToolsAllowed()) return;
-  if (options.allowTools === undefined) {
-    if (options.yes) return console.log("  Claude Code asks before it uses each tool. To allow all but deleting, add --allow-tools.");
+  if (options.allowTools === false) return;
+  if (options.yes && !options.allowTools) return console.log("  Claude Code can ask before it uses a tool. To allow all but deleting, add --allow-tools.");
+  if (areToolsAllowed()) return;
+  if (!options.allowTools) {
     console.log(`\nClaude Code asks before it uses a new tool. Elefante can add these to the allowed ones in ${displayPath(claudeSettings())}:`);
     for (const tool of ALLOWED_TOOLS) console.log(`  ${tool}`);
     console.log("It would still ask before it deletes a memory.\n");
     if (!(await confirm("Allow them?", true))) return;
   }
   allowTools();
-  done("Claude Code can save and find memories without asking");
+  done(`Claude Code can save and find memories without asking. ${displayPath(claudeSettings())} now allows it`);
 }
 
 async function offerImport(options: SetupOptions): Promise<void> {
@@ -204,6 +217,7 @@ async function offerImport(options: SetupOptions): Promise<void> {
     const left = result.flagged + result.errors;
     if (left > 0) console.log(`  ${left} left out. To see why, run \`${commandName()} import --from claude --dry-run\`.`);
   } catch (err) {
+    if (err instanceof StoppedError) throw err;
     failed(`The memories of Claude Code were not all copied: ${reason(err)}`);
   }
 }

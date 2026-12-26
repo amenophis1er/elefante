@@ -3,7 +3,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, 
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { VAULT_DIR } from "./auth.js";
+import { DEFAULT_VAULT_DIR, VAULT_DIR } from "./auth.js";
 import { LAUNCHER, nodePath } from "./local-copy.js";
 
 const exec = promisify(execFile);
@@ -121,14 +121,18 @@ export function findAgent(id: string): Agent {
 /** The settings that decide where the vault is have to be the same for every agent. */
 export function wantedConnection(): Connection {
   const env: Record<string, string> = {};
-  if (process.env.ELEFANTE_VAULT_DIR) env.ELEFANTE_VAULT_DIR = VAULT_DIR; // the full path
+  if (VAULT_DIR !== DEFAULT_VAULT_DIR) env.ELEFANTE_VAULT_DIR = VAULT_DIR; // the full path
   if (process.env.ELEFANTE_STATE_DIR) env.ELEFANTE_STATE_DIR = resolve(process.env.ELEFANTE_STATE_DIR);
   return { command: nodePath(), args: [LAUNCHER, "mcp"], env };
 }
 
-export function isSame(a: Connection, b: Connection): boolean {
-  const key = ({ command, args, env }: Connection) => JSON.stringify([command, args, Object.entries(env).sort()]);
-  return key(a) === key(b);
+export const vaultOf = ({ env }: Connection) => env.ELEFANTE_VAULT_DIR || DEFAULT_VAULT_DIR;
+
+/** Whether it is what `setup` makes. Other variables in it are the user's own. */
+export function isWanted(connection: Connection): boolean {
+  const wanted = wantedConnection();
+  const key = (c: Connection) => JSON.stringify([c.command, c.args, vaultOf(c), c.env.ELEFANTE_STATE_DIR ?? null]);
+  return key(connection) === key(wanted);
 }
 
 /** For agents that people connect themselves. */
@@ -139,21 +143,24 @@ export function manualSettings(): string {
 
 /** Returns false when the agent was connected already. */
 export async function connect(agent: Agent): Promise<boolean> {
-  const wanted = wantedConnection();
   const current = await agent.read();
-  if (current && isSame(current, wanted)) return false;
-  const vaultOf = ({ env }: Connection) => env.ELEFANTE_VAULT_DIR ?? null;
-  if (current && vaultOf(current) !== vaultOf(wanted)) {
-    throw new Error(
-      `it already uses another vault, ${vaultOf(current) ?? "the default one"}. ` +
-        `Disconnect it first, or run this again with ${vaultOf(current) ? `ELEFANTE_VAULT_DIR=${vaultOf(current)}` : "ELEFANTE_VAULT_DIR unset"}`
-    );
+  if (current && isWanted(current)) return false;
+  if (current && vaultOf(current) !== VAULT_DIR) {
+    throw new Error(`it already uses another vault, ${vaultOf(current)}. To change that, disconnect it first`);
   }
+  const wanted = wantedConnection();
   backUp(agent.settingsFile());
-  await agent.add(wanted);
+  await agent.add({ ...wanted, env: { ...current?.env, ...wanted.env } });
   const now = await agent.read();
-  if (!now || !isSame(now, wanted)) throw new Error(`its settings didn't change as expected. See ${agent.settingsFile()}`);
+  if (!now || !isWanted(now)) throw new Error(`its settings didn't change as expected. See ${agent.settingsFile()}`);
   return true;
+}
+
+/** Connected, or with something left of a connection. */
+export async function hasElefante(agent: Agent): Promise<boolean> {
+  if ((await agent.read()) !== null) return true;
+  const rules = agent.id === "claude" && readJson(claudeSettings())?.permissions?.allow;
+  return Array.isArray(rules) && rules.some((rule) => ALLOWED_TOOLS.includes(rule));
 }
 
 /** Returns false when there was nothing to remove. */

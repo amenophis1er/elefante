@@ -18,7 +18,7 @@ import { importClaudeMemories } from "./import-claude.js";
 import { findAgent, AGENTS } from "./agents.js";
 import { doctor } from "./doctor.js";
 import { connectAgents, disconnectAgents, printConnection, setup } from "./onboarding.js";
-import { commandName, displayPath } from "./terminal.js";
+import { closeTerminal, commandName, displayPath } from "./terminal.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
@@ -393,4 +393,6 @@ try {
 } catch (err) {
   console.error(`Error: ${describeError(err)}`);
   process.exitCode = 1;
+} finally {
+  closeTerminal();
 }

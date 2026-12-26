@@ -1,6 +1,6 @@
 import { accessSync, constants } from "node:fs";
 import { join } from "node:path";
-import { AGENTS, isInstalled, isSame, wantedConnection, type Agent } from "./agents.js";
+import { AGENTS, isInstalled, isWanted, vaultOf, type Agent } from "./agents.js";
 import { VAULT_DIR } from "./auth.js";
 import { checkConnection } from "./check.js";
 import { countMemories, listSkippedFiles } from "./indexer.js";
@@ -79,11 +79,14 @@ async function checkAgent(agent: Agent, hasVault: boolean): Promise<Finding[]> {
   try {
     const connection = await agent.read();
     if (!connection) return [note(`${agent.name} is not connected. ${fix}`)];
+    if (vaultOf(connection) !== VAULT_DIR) {
+      return [bad(`${agent.name} uses another vault: ${displayPath(vaultOf(connection))}`, `To change that, run \`${commandName()} disconnect ${agent.id}\`, then \`${commandName()} connect ${agent.id}\`.`)];
+    }
     const start = Date.now();
     if (hasVault) await checkConnection(connection);
     const seconds = ((Date.now() - start) / 1000).toFixed(1);
     const findings = [good(`${agent.name} is connected${hasVault ? `. Elefante answers it in ${seconds} seconds` : ""}`)];
-    if (!isSame(connection, wantedConnection())) {
+    if (!isWanted(connection)) {
       findings.push(note(`${agent.name} doesn't start Elefante the way \`setup\` does, but with \`${[connection.command, ...connection.args].join(" ")}\`. ${fix}`));
     }
     return findings;

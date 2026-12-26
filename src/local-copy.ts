@@ -1,11 +1,7 @@
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
-
-const exec = promisify(execFile);
 
 const PACKAGE = "elefante-mcp";
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -49,7 +45,7 @@ function isNewer(a: string, b: string): boolean {
  * connection, and it reads npm's settings from the project the agent works in, which can be
  * anybody's. Returns the version that agents start from now on.
  */
-export async function installLocalCopy(): Promise<string> {
+export function installLocalCopy(): string {
   const version = runningVersion();
   if (basename(dirname(PACKAGE_DIR)) !== "node_modules") {
     writeLauncher(pathToFileURL(join(PACKAGE_DIR, "dist", "cli.js")).href);
@@ -59,33 +55,74 @@ export async function installLocalCopy(): Promise<string> {
   // npx can still have an old version in its cache
   if (installed && installed !== "source" && (installed === version || isNewer(installed, version))) return installed;
 
-  if (!existsSync(cliOf(version))) await install(version);
+  if (!existsSync(cliOf(version))) install(version);
   writeLauncher(`./versions/${version}/node_modules/${PACKAGE}/dist/cli.js`);
   // A server that is still running can need the files of the one before
   for (const name of readdirSync(VERSIONS_DIR)) {
-    if (name !== version && name !== installed) rmSync(join(VERSIONS_DIR, name), { recursive: true, force: true });
+    if (name === version || name === installed) continue;
+    const path = join(VERSIONS_DIR, name);
+    // Another setup can be working in a new one
+    if (!name.startsWith(".new-") || Date.now() - statSync(path).mtimeMs > 3_600_000) rmSync(path, { recursive: true, force: true });
   }
   return version;
 }
 
-async function install(version: string): Promise<void> {
+/** Copies the program that is running, so agents get exactly the same one, without a connection. */
+function install(version: string): void {
   mkdirSync(VERSIONS_DIR, { recursive: true, mode: 0o700 });
   const temporary = mkdtempSync(join(VERSIONS_DIR, ".new-"));
   try {
-    // npx tells the programs it starts about its own options
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_(package|lifecycle|command|config_(package|call|local_prefix|global|prefix))/i.test(name)));
-    await exec(
-      "npm",
-      ["install", "--prefix", temporary, "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--loglevel=error", `${PACKAGE}@${version}`],
-      { cwd: temporary, env, timeout: 300_000 }
-    ).catch((err: { stderr?: string; message: string }) => {
-      throw new Error(`Elefante could not be installed for your agents. npm says: ${err.stderr?.trim() || err.message}`);
-    });
+    copyPackage(PACKAGE, PACKAGE_DIR, [], temporary);
     const target = join(VERSIONS_DIR, version);
     rmSync(target, { recursive: true, force: true }); // an incomplete one
     renameSync(temporary, target);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+interface Placed {
+  folder: string;
+  /** The packages in its node_modules, and where each was copied from. */
+  packages: Map<string, string>;
+}
+
+/**
+ * Copies a package and all it needs. They go in one node_modules, except for a second version of
+ * something: that goes inside the package that needs it. `parents` are the folders where Node
+ * would look, the outermost first.
+ */
+function copyPackage(name: string, source: string, parents: Placed[], root: string): void {
+  if (parents.length === 0) parents = [{ folder: root, packages: new Map() }];
+  const place = parents[parents.length - 1];
+  const target = join(place.folder, "node_modules", name);
+  place.packages.set(name, source);
+  cpSync(source, target, { recursive: true, dereference: true, filter: (path) => path === source || basename(path) !== "node_modules" });
+
+  const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf-8"));
+  const needed = new Set(Object.keys(manifest.dependencies ?? {}));
+  const optional = Object.keys({ ...manifest.optionalDependencies, ...manifest.peerDependencies });
+  const own: Placed = { folder: target, packages: new Map() };
+  const visible = [...parents, own];
+  for (const dependency of new Set([...needed, ...optional])) {
+    const from = findPackage(dependency, source);
+    if (!from) {
+      if (needed.has(dependency) && !(dependency in (manifest.optionalDependencies ?? {}))) throw new Error(`Elefante is not completely installed: ${dependency} is missing. Install it again.`);
+      continue;
+    }
+    const current = [...visible].reverse().find(({ packages }) => packages.has(dependency))?.packages.get(dependency);
+    if (current === from) continue;
+    if (current) copyPackage(dependency, from, visible, root);
+    else copyPackage(dependency, from, visible.slice(0, 1), root);
+  }
+}
+
+/** Where Node finds `name` for a file in `folder`. */
+function findPackage(name: string, folder: string): string | null {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    const candidate = join(dir, "node_modules", name);
+    if (existsSync(join(candidate, "package.json"))) return realpathSync(candidate);
+    if (dir === dirname(dir)) return null;
   }
 }
 
@@ -105,7 +142,10 @@ function writeLauncher(target: string): void {
  */
 export function nodePath(): string {
   const real = realpathSync(process.execPath);
-  for (const folder of (process.env.PATH ?? "").split(delimiter)) {
+  const folders = (process.env.PATH ?? "").split(delimiter);
+  const homebrew = /^(.+)\/Cellar\/([^/]+)\//.exec(real);
+  if (homebrew) folders.push(join(homebrew[1], "opt", homebrew[2], "bin"));
+  for (const folder of folders) {
     if (!folder.startsWith("/") || folder.includes("fnm_multishells") || folder.includes("node_modules")) continue; // gone later
     const path = join(folder, "node");
     try {

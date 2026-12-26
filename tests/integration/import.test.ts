@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../helpers/cli.js";
@@ -95,6 +95,15 @@ describe("elefante import --from claude", () => {
         stderr: expect.stringContaining("exceeds max length"),
       });
     }
+  });
+
+  it("finds a project folder whose case changed, where the disk ignores case", async () => {
+    const dir = project("work/my-app", "https://github.com/me/app.git");
+    claudeMemories(dir, { goal: "project" });
+    renameSync(dir, join(dir, "../My-App"));
+    const { stdout } = await importClaude("--dry-run");
+    if (existsSync(dir)) expect(stdout).toMatch(/would import .*goal → me\/app/);
+    else expect(stdout).toMatch(/no project .*goal \(its project folder was not found\)/);
   });
 
   it("reports files it can't read", async () => {

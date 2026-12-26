@@ -40,8 +40,17 @@ function findProjectDir(claudeName: string): string | null {
     }
     for (const name of names) {
       const encoded = name.replace(/[^a-zA-Z0-9]/g, "-");
-      if (rest === encoded) found.push(join(dir, name));
-      else if (rest.startsWith(`${encoded}-`)) search(join(dir, name), rest.slice(encoded.length + 1));
+      const start = rest.slice(0, encoded.length);
+      const next = rest.slice(encoded.length);
+      if (next && !next.startsWith("-")) continue;
+      if (start !== encoded) {
+        // Renamed since, from my-app to My-App: still the same folder where the disk ignores case
+        if (start.toLowerCase() !== encoded.toLowerCase()) continue;
+        const other = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
+        if (names.includes(other) || !existsSync(join(dir, other))) continue;
+      }
+      if (next) search(join(dir, name), next.slice(1));
+      else found.push(join(dir, name));
     }
   };
   search("/", claudeName.replace(/^-/, ""));

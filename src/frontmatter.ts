@@ -43,11 +43,26 @@ export function parseFrontmatter(content: string): { data: Record<string, any>; 
 }
 
 // The other parser has already refused duplicate keys, and looking for them is slow here
-const AS_TEXT = { schema: "failsafe", uniqueKeys: false, merge: true, logLevel: "error" } as const;
+const AS_TEXT = { schema: "failsafe", uniqueKeys: false, logLevel: "error" } as const;
 
 /** The fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
 export function readFieldsAsText(content: string): Record<string, unknown> {
-  const parse = (text: string) => YAML.parse(text, AS_TEXT) ?? {};
+  const parse = (text: string) => {
+    const document = YAML.parseDocument(text, AS_TEXT);
+    const fields = new Map<string, unknown>();
+    const merged = new Map<string, unknown>();
+    for (const { key, value } of YAML.isMap(document.contents) ? document.contents.items : []) {
+      try {
+        const written = YAML.isNode(value) ? value.toJS(document) : value;
+        const name = String(YAML.isScalar(key) ? key.value : key);
+        if (name !== "<<") fields.set(name, written);
+        else for (const [k, v] of [written].flat().flatMap((map) => Object.entries(map))) if (!merged.has(k)) merged.set(k, v);
+      } catch {
+        // one field that needs more than text says nothing about the others
+      }
+    }
+    return Object.fromEntries([...merged, ...fields]);
+  };
   try {
     return matter(content, { language: "yaml", engines: { javascript: refuseToRun, yaml: { parse } } }).data;
   } catch {

@@ -58,7 +58,13 @@ describe("parseMemoryFile", () => {
     expect(parse("profile: [owner/repo]").profile).toBe('["owner/repo"]');
   });
 
+  it("keeps numbers as written next to fields that can't be read as text", () => {
+    expect(parse("custom: !!set {a: null}\ntags: [3.10]").tags).toEqual(["3.10"]);
+    expect(parse(`s: &s [1]\nmany: [${"*s, ".repeat(300)}]\ntags: [3.10]`).tags).toEqual(["3.10"]);
+  });
+
   it("keeps numbers as written when they come from a merge", () => {
+    expect(parse("a: &a { profile: 1.10, author: 2.0 }\nb: &b { profile: 1.20 }\n<<: [*a, *b]\nauthor: 3.0")).toMatchObject({ profile: "1.10", author: "3.0" });
     expect(parse("base: &b { tags: [3.10], profile: 3.10 }\n<<: *b")).toMatchObject({ tags: ["3.10"], profile: "3.10" });
   });
 

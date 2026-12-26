@@ -27,12 +27,14 @@ Connect Claude Code, Codex and Pi? [Y/n/choose]
 ✓ Checked: a test memory saved for one is found by all 3
 ```
 
+This is shortened: setup also explains what it changes, and has two more offers for Claude Code ([see below](#what-setup-does)).
+
 Start a new session in your agents and try it:
 
 1. Tell Claude Code: *"Remember that I prefer short emails."*
 2. Ask Codex: *"How do I like my emails?"*
 
-That's all. If something doesn't work, `npx elefante-mcp doctor` says what and how to fix it.
+That's all. If something doesn't work, `npx elefante-mcp@latest doctor` says what and how to fix it.
 
 ## What setup does
 
@@ -44,7 +46,7 @@ That's all. If something doesn't work, `npx elefante-mcp doctor` says what and h
 
 Run the same command again to **update**, or to connect an agent you installed later. In a script, use `setup --yes`, with `--allow-tools` and `--import` for the two offers.
 
-To **remove** Elefante from your agents, run `npx elefante-mcp disconnect`. Your memories stay. To delete everything, delete `~/.elefante` after that.
+To **remove** Elefante from your agents, run `npx elefante-mcp@latest disconnect`. Your memories stay. To delete everything, delete `~/.elefante` after that.
 
 ## Everyday use
 
@@ -52,11 +54,11 @@ You mostly just talk to your agents. They see your most important memories when 
 
 | You want to | Do this |
 |---|---|
-| See and edit your memories in the browser | `npx elefante-mcp serve` |
+| See and edit your memories in the browser | `npx elefante-mcp@latest serve` |
 | Read them as files | Open `~/.elefante/vault/memories` in any editor |
-| Find one | `npx elefante-mcp search "emails"` |
-| See what changed | `npx elefante-mcp log` |
-| Copy Claude Code's own memories | `npx elefante-mcp import --from claude` (add `--dry-run` to look first) |
+| Find one | `npx elefante-mcp@latest search "emails"` |
+| See what changed | `npx elefante-mcp@latest log` |
+| Copy Claude Code's own memories | `npx elefante-mcp@latest import --from claude` (add `--dry-run` to look first) |
 
 If you use the terminal often, `npm install -g elefante-mcp` gives you the shorter command `elefante`.
 
@@ -64,16 +66,16 @@ If you use the terminal often, `npm install -g elefante-mcp` gives you the short
 
 | Agent | How to connect it |
 |---|---|
-| Claude Code | `npx elefante-mcp connect claude` |
-| Codex (terminal, desktop app and editor extension share their settings) | `npx elefante-mcp connect codex` |
-| Pi | `npx elefante-mcp connect pi` |
-| Any other agent that supports MCP | `npx elefante-mcp connect --print`, then paste |
+| Claude Code | `npx elefante-mcp@latest connect claude` |
+| Codex (terminal, desktop app and editor extension share their settings) | `npx elefante-mcp@latest connect codex` |
+| Pi | `npx elefante-mcp@latest connect pi` |
+| Any other agent that supports MCP | `npx elefante-mcp@latest connect --print`, then paste |
 
 `setup` does the first three for you. It needs each agent's own command (`claude`, `codex`, `pi`) in your terminal.
 
 ### Other agents, and Windows
 
-Cursor, VS Code, OpenCode, Claude Desktop and others work too. `connect --print` shows what to add to their MCP settings. The names around it can differ: VS Code, for example, has `servers` in place of `mcpServers`.
+Agents such as Cursor, VS Code, OpenCode and Claude Desktop can use Elefante through MCP too, though we haven't tried each of them. `connect --print` shows what to add to their MCP settings. The names around it can differ: VS Code, for example, has `servers` in place of `mcpServers`.
 
 On Windows, `setup` creates the vault and shows these settings, but doesn't connect agents yet. Windows has not been tested.
 
@@ -173,23 +175,25 @@ Four types. Intentionally constrained — a small taxonomy forces good classific
 This is optional. Elefante syncs through a private Git repository of yours:
 
 1. Create an empty **private** repository, on GitHub for example.
-2. On each device, run:
+2. On each device, run `setup` if you haven't yet, then give it the address of the repository:
 
 ```bash
-npx elefante-mcp init git@github.com:you/my-memory.git
+npx -y elefante-mcp@latest setup
+npx elefante-mcp@latest init https://github.com/you/my-memory.git
 ```
 
 The memories you already have are kept, and sent there. From then on, every change is saved and sent by itself.
 
-Elefante uses the Git credentials you already have: SSH keys, macOS Keychain or a credential helper. If `git clone` works for your repository, Elefante does too. With the GitHub CLI, `gh auth login` followed by `gh auth setup-git` is enough.
+Elefante uses the Git credentials you already have: SSH keys, macOS Keychain or a credential helper. If `git clone` works with that address, Elefante does too. With the GitHub CLI, `gh auth login` followed by `gh auth setup-git` is enough for `https` addresses. If you use SSH keys, take the `git@github.com:…` address.
 
 Devices that share a vault should use the same version, so update them together.
 
 ### Your history
 
-Every change is a commit:
+With sync, every change is a commit:
 
 ```
+$ cd ~/.elefante/vault
 $ git log --oneline
 f4a2c1e remember: No database mocking in tests
 b3d8e7a remember: TypeScript strict mode preference
@@ -198,7 +202,7 @@ a1c9f2b update: REST to GraphQL migration deadline
 2f8a6b1 Initialize elefante vault
 ```
 
-Every write is `remember:`. Every update is `update:`. Every delete is `forget:`. Your memory has a clean, auditable history.
+Every write is `remember:`. Every update is `update:`. Every delete is `forget:`. Memories from before you turned sync on arrive together, in one commit.
 
 ## Where everything is
 
@@ -216,7 +220,7 @@ Every write is `remember:`. Every update is `update:`. Every delete is `forget:`
 │   └── reference/               # External resource pointers
 │       └── mem_*.md
 └── profiles/
-    └── *.yaml                   # Named scopes for partitioning
+    └── *.yaml                   # Optional, not used yet
 ```
 
 The search index, access counts and change log stay on each computer, in `~/.elefante/state/`. They are never synced. The copy that agents start is in `~/.elefante/app/`. The index is rebuilt from your files if you delete it. The change log isn't, so back it up with `elefante log --json > backup.jsonl`. It also holds the text of deleted memories.
@@ -237,7 +241,8 @@ elefante status                Vault status, sync state, memory count
 elefante list [--type TYPE]    List memories with filters
 elefante search <query>        Search by keyword
 elefante read <id>             Read a specific memory
-elefante add                   Create a memory
+elefante add --name N --type T --body B
+                               Create a memory
 elefante delete <id>           Delete a memory
 elefante sync                  Pull and push changes
 elefante reindex               Rebuild the local search index
@@ -253,11 +258,11 @@ Elefante doesn't try to have the smartest search. It makes memory something you 
 
 | | Elefante | Built into one agent (Claude Code, ChatGPT) | Memory platforms (Mem0, Graphiti) |
 |---|---|---|---|
-| **Works across agents** | Any that supports MCP | No, each has its own | Yes |
+| **Works across agents** | Any that supports MCP | No, each has its own | Those you connect to it |
 | **Where it is** | Markdown files on your computer | Claude Code: Markdown files on your computer. ChatGPT: their servers | A database, yours or theirs |
 | **What you run** | Nothing. Agents start it | Nothing | A database and usually a language model, or their cloud |
-| **History of changes** | Yes, and Git if you want it | No | Depends on the product |
-| **Knows your project** | Yes, from its Git remote | Claude Code: yes | You set it up |
+| **History of changes** | Yes, and Git if you want it | Not by itself | Depends on the product |
+| **Knows your project** | Yes, from its Git remote | Yes, each in its own way | You set it up |
 | **Search by meaning** | Not yet, by words only | Depends on the product | Yes |
 
 [Basic Memory](https://github.com/basicmachines-co/basic-memory) also keeps Markdown files that agents reach through MCP. It is made for growing a knowledge base of linked notes, and searches by meaning. Elefante is made for short facts about you and your projects, which agents get when they start.

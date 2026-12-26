@@ -73,10 +73,10 @@ describe("files edited by hand", () => {
     expect((await askServer("memory_update", { id: "mem_latin", description: "x" })).text).toContain("not UTF-8");
     expect(readFileSync(file("mem_latin.md"))).toEqual(latin1);
 
-    writeFileSync(file("mem_extra.md"), "---\nname: Extra\ntags: [3.10]\nsource: https://example.com\naliases: [one, two]\naccess_count: 4\n---\ntext\n");
+    writeFileSync(file("mem_extra.md"), "---\nname: Extra\ntags: [3.10]\n# mine\nsource: https://example.com\nversion: 3.10 # keep\nreviewed: 2026-01-01\naliases: [one, two]\naccess_count: 4\n---\ntext\n");
     await askServer("memory_update", { id: "mem_extra", description: "x" });
     const saved = readFileSync(file("mem_extra.md"), "utf-8");
-    expect(saved).toMatch(/source: 'https:\/\/example.com'[^]*aliases:\n\s+- one\n\s+- two/);
+    expect(saved).toContain("# mine\nsource: https://example.com\nversion: 3.10 # keep\nreviewed: 2026-01-01\naliases: [ one, two ]\n---\n");
     expect(saved).toContain("'3.10'");
     expect(saved).not.toContain("access_count");
   });

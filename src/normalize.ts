@@ -3,25 +3,11 @@ import { parseFrontmatter, readFieldsAsText } from "./frontmatter.js";
 
 // People edit memory files by hand, so a field can be missing or hold any kind of YAML value.
 
-const MAX_STRUCTURE = 10_000;
-
-/** YAML aliases let a tiny file stand for gigabytes of text. Throws before it is written out. */
-function checkSize(value: unknown, budget: { left: number }): void {
-  budget.left -= typeof value === "string" ? value.length + 1 : 1;
-  if (budget.left < 0) throw new Error("a field holds too much data");
-  if (typeof value !== "object" || value === null) return;
-  for (const [key, item] of Object.entries(value)) {
-    checkSize(key, budget);
-    checkSize(item, budget);
-  }
-}
-
 /** Text for any value, or null when there is none. `written` is how the file has it. */
-function toText(value: unknown, written?: unknown, budget = { left: MAX_STRUCTURE }): string | null {
+function toText(value: unknown, written?: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return toDate(value)?.replace("T00:00:00.000Z", "") ?? null;
   // Kept readable instead of dropped: without its profile, a project memory would show up everywhere
-  if (typeof value === "object") checkSize(value, budget);
   const text =
     typeof value === "object" ? JSON.stringify(value)
     : typeof value === "number" && typeof written === "string" ? written // 3.10 is not 3.1 in a tag
@@ -45,8 +31,7 @@ function toNumber(value: unknown): number {
 
 function toTags(value: unknown, written: unknown): string[] {
   const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [value];
-  const budget = { left: MAX_STRUCTURE };
-  return list.flatMap((tag, i) => toText(tag, Array.isArray(written) ? written[i] : written, budget)?.trim() ?? []);
+  return list.flatMap((tag, i) => toText(tag, Array.isArray(written) ? written[i] : written)?.trim() ?? []);
 }
 
 function nameFromBody(body: string): string | null {

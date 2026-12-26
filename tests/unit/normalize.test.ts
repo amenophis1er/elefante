@@ -65,6 +65,7 @@ describe("parseMemoryFile", () => {
   it.each(["name", "tags", "profile"])("refuses a tiny file that stands for gigabytes: %s", (field) => {
     const levels = Array.from({ length: 9 }, (_, i) => `a${i}: &a${i} [${Array(9).fill(i ? `*a${i - 1}` : '"lol"').join(", ")}]`);
     expect(() => parse(`${levels.join("\n")}\n${field}: *a8`)).toThrow("too much data");
+    expect(() => parse(`s: &s "${"x".repeat(9_000)}"\n${field}: [${"*s, ".repeat(100)}]`)).toThrow("too much data");
     expect(() => parse(`a: &a [*a]\n${field}: *a`)).toThrow();
   });
 

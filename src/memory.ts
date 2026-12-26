@@ -15,7 +15,7 @@ import { saveToVault } from "./sync.js";
 import { forgetAccess, keepAccess, readAccess, readAccessOf, recordAccess, recordChange } from "./local-state.js";
 import type { Access } from "./local-state.js";
 import { VAULT_DIR } from "./auth.js";
-import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
+import { stringifyFrontmatter, updateFrontmatter } from "./frontmatter.js";
 import { parseMemoryFile } from "./normalize.js";
 
 function generateId(): string {
@@ -30,12 +30,11 @@ function now(): string {
   return new Date().toISOString();
 }
 
-/** `extra` has fields that Elefante doesn't know, which people may have added for other programs. */
-function serializeMemory(memory: Memory, extra: Record<string, unknown> = {}): string {
+function serializeMemory(memory: Memory, original?: string): string {
   // Counters stay on this computer: writing them here would change synced files on every search
   const { body, access_count: _count, last_accessed_at: _last, ...frontmatterData } = memory;
-  const unknown = Object.entries(extra).filter(([field]) => !Object.hasOwn(memory, field));
-  return stringifyFrontmatter(body, { ...frontmatterData, ...Object.fromEntries(unknown) });
+  if (original === undefined) return stringifyFrontmatter(body, frontmatterData);
+  return updateFrontmatter(original, body, frontmatterData, (field) => Object.hasOwn(memory, field));
 }
 
 export function readMemoryFile(path: string, type: MemoryType, id: string): Memory {
@@ -125,7 +124,7 @@ export async function updateMemory(input: UpdateMemoryInput): Promise<Memory | n
     const memory = readMemory(input.id);
     if (!memory) return null;
     const oldPath = memoryPath(memory.type, input.id);
-    const { data } = parseFrontmatter(readVaultFile(oldPath));
+    const original = readVaultFile(oldPath);
 
     if (input.name !== undefined) memory.name = input.name;
     if (input.type !== undefined) memory.type = input.type;
@@ -135,7 +134,7 @@ export async function updateMemory(input: UpdateMemoryInput): Promise<Memory | n
     memory.updated_at = now();
 
     const newPath = memoryPath(memory.type, input.id);
-    const content = serializeMemory(memory, data);
+    const content = serializeMemory(memory, original);
     return {
       result: memory,
       message: `update: ${memory.name}`,

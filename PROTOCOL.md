@@ -207,9 +207,9 @@ People may edit memory files, so an implementation MUST accept any YAML value in
 | Numbers and other values where text is expected | Text, with numbers as they are written: the tag `3.10` is not `3.1` |
 | `profile: global` | No profile |
 
-A file in a memory folder that can't be used, because its frontmatter is not valid YAML it is not UTF-8 text, or its name is not a memory ID, MUST be reported with its path and the reason. It MUST NOT hide other memories. YAML aliases can make a tiny file stand for gigabytes of text, so an implementation MUST limit what it writes out.
+A file in a memory folder that can't be used, because its frontmatter is not valid YAML it is not UTF-8 text, or its name is not a memory ID, MUST be reported with its path and the reason. It MUST NOT hide other memories. YAML aliases can make a tiny file stand for gigabytes of text, so an implementation MUST refuse a file whose fields hold far more than the file does.
 
-An update MUST keep fields it does not know. YAML comments may be lost.
+An update MUST keep fields it does not know, and SHOULD keep them as they are written. Comments next to known fields may be lost.
 
 ### 3.6 Memory Lifecycle
 

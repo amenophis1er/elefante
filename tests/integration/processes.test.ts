@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSandbox } from "../helpers/cli.js";
+import { createSandbox, finished } from "../helpers/cli.js";
 
 let box: ReturnType<typeof createSandbox>;
 
@@ -72,6 +72,11 @@ describe("several processes on one vault", () => {
     box.env.ELEFANTE_LOCK_WAIT_MS = "300";
     expect(await add("Too early")).toMatchObject({ code: 1, stderr: expect.stringContaining("The vault is busy") });
     expect(files()).toEqual([]);
+    expect(await box.run("sync")).toMatchObject({ code: 1, stderr: expect.stringContaining("Sync failed: The vault is busy") });
+    const server = box.start("mcp"); // it can still read
+    const result = finished(server);
+    server.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } } })}\n`);
+    expect(await result).toMatchObject({ code: 0, stdout: expect.stringContaining("serverInfo"), stderr: expect.stringContaining("The vault is busy") });
 
     delete box.env.ELEFANTE_LOCK_WAIT_MS;
     const waiting = add("Patient");

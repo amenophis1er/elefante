@@ -410,7 +410,8 @@ async function afterPending(fn: () => Promise<SyncResult>): Promise<SyncResult> 
 
 async function lockedSync(fn: (fetched: (() => Promise<void>) | null) => Promise<SyncResult>): Promise<SyncResult> {
   const fetched = await fetchAhead();
-  return withLock(() => afterPending(() => fn(fetched)));
+  // A busy vault can still be read, so callers get a result, as for any other sync problem
+  return withLock(() => afterPending(() => fn(fetched))).catch((err) => ({ status: "error", message: messageOf(err) }));
 }
 
 export function pull(): Promise<SyncResult> {

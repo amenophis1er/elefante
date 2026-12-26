@@ -447,6 +447,8 @@ For GitHub PATs, the minimum scope is `repo` (for private repositories) or `publ
 
 The Elefante MCP server exposes the following tools:
 
+The server MUST start even when there is no vault yet. Its instructions and every tool then say so, with the exact command that creates one, and the tools work as soon as it exists.
+
 #### `memory_write`
 
 Create or update a memory.

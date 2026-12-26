@@ -9,6 +9,7 @@ import { DEFAULT_VAULT_CONFIG, MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
 import { search, listMemories, listSkippedFiles } from "./indexer.js";
 import { describeSkippedFiles } from "./memory.js";
+import { VAULT_DIR } from "./auth.js";
 import { isInitialized, getConfig } from "./vault.js";
 import { flushBatch, pull, sync } from "./sync.js";
 import { buildContext } from "./context.js";
@@ -27,21 +28,37 @@ function resolveAuthor(server: McpServer): string {
   return client.version ? `${client.name}/${client.version}` : client.name;
 }
 
-export async function startMcpServer(): Promise<void> {
-  if (!isInitialized()) {
-    console.error("Vault not initialized. Run `elefante init` first.");
-    process.exit(1);
+/** Tells the agent what to do, because a user can't see why a server stopped. */
+function noVaultMessage(): string {
+  let command = "npx -y elefante-mcp init";
+  if (process.env.ELEFANTE_VAULT_DIR) {
+    // The user's terminal may not have this setting
+    command = process.platform === "win32"
+      ? `$env:ELEFANTE_VAULT_DIR='${VAULT_DIR.replace(/'/g, "''")}'; ${command}` // PowerShell
+      : `ELEFANTE_VAULT_DIR='${VAULT_DIR.replace(/'/g, "'\\''")}' ${command}`;
   }
+  return (
+    `Elefante has no vault on this computer yet, so nothing can be remembered or found. ` +
+    `Ask the user to run this once in a terminal: ${command}\n` +
+    `To sync with their other devices, they add the address of a private Git repository at the end. ` +
+    `Nothing needs to be restarted afterwards: try again when they are done.`
+  );
+}
 
-  // Sync on startup
-  const pulled = await pull();
-  if (pulled.status !== "ok") console.error(`Elefante could not sync: ${pulled.message}`);
+export async function startMcpServer(): Promise<void> {
+  const hasVault = isInitialized();
+  if (hasVault) {
+    // Sync on startup
+    const pulled = await pull();
+    if (pulled.status !== "ok") console.error(`Elefante could not sync: ${pulled.message}`);
+  } else {
+    console.error("Elefante has no vault yet. Run `elefante init`.");
+  }
 
   // Auto-detect project profile from cwd
   const detectedProfile = await detectProfile();
-  const contextBlock = buildContext({ profile: detectedProfile ?? undefined });
-
-  const skippedNote = noteSkippedFiles();
+  const contextBlock = hasVault ? buildContext({ profile: detectedProfile ?? undefined }) : noVaultMessage();
+  const skippedNote = hasVault ? noteSkippedFiles() : null;
 
   const profileNote = detectedProfile
     ? `Current project profile: "${detectedProfile}". Memories written without an explicit profile will be scoped to this project. Use profile: "global" to store a memory that applies everywhere.`
@@ -62,8 +79,7 @@ export async function startMcpServer(): Promise<void> {
         "Memories of type 'user' or 'feedback' are typically global (apply to all projects). Memories of type 'project' or 'reference' are typically project-scoped.",
         "When the user corrects your approach or confirms a non-obvious choice, silently store it as a feedback memory (type: 'feedback', profile: 'global'). Do not ask permission. Only store guidance that would be useful in future sessions.",
         "",
-        "Here is the current memory context loaded from the vault:",
-        "",
+        ...(hasVault ? ["Here is the current memory context loaded from the vault:", ""] : []),
         contextBlock,
         ...(skippedNote ? ["", `${skippedNote}\nTell the user about it if they miss a memory or ask about their vault.`] : []),
       ].join("\n"),
@@ -85,6 +101,7 @@ export async function startMcpServer(): Promise<void> {
       tags: z.array(z.string()).optional().describe("Free-form tags"),
     },
     async (args) => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         // Resolve profile: "global" → no profile (null), omitted → detected project
         let resolvedProfile: string | undefined;
@@ -117,6 +134,7 @@ export async function startMcpServer(): Promise<void> {
       id: memoryIdSchema.describe("Memory ID (e.g. mem_abc123def456)"),
     },
     async ({ id }) => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         const memory = readMemory(id);
         if (!memory) {
@@ -146,6 +164,7 @@ export async function startMcpServer(): Promise<void> {
       limit: z.number().int().min(1).max(50).default(10).describe("Max results"),
     },
     async ({ query, type, profile, limit }) => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         const resolvedProfile = resolveProfileFilter(profile, detectedProfile);
         const results = await search(query, { type, profile: resolvedProfile }, limit);
@@ -177,6 +196,7 @@ export async function startMcpServer(): Promise<void> {
       offset: z.number().int().min(0).default(0).describe("Offset for pagination"),
     },
     async ({ type, profile, sort, limit, offset }) => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         const resolvedProfile = resolveProfileFilter(profile, detectedProfile);
         const metas = listMemories({ type, profile: resolvedProfile, sort }, limit, offset);
@@ -211,6 +231,7 @@ export async function startMcpServer(): Promise<void> {
       tags: z.array(z.string()).optional().describe("New tags"),
     },
     async (args) => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         const memory = await updateMemory(args);
         if (!memory) {
@@ -237,6 +258,7 @@ export async function startMcpServer(): Promise<void> {
       id: memoryIdSchema.describe("Memory ID to delete"),
     },
     async ({ id }) => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         const deleted = await deleteMemory(id);
         if (!deleted) {
@@ -256,6 +278,7 @@ export async function startMcpServer(): Promise<void> {
     "Pull the latest changes from the remote vault. Use this when you suspect another device or agent has written memories since the session started.",
     {},
     async () => {
+      if (!isInitialized()) return errorResult(noVaultMessage());
       try {
         const result = await sync();
         if (result.status !== "ok") {
@@ -284,7 +307,7 @@ export async function startMcpServer(): Promise<void> {
 
   let syncing = false;
   const syncTimer = setInterval(() => {
-    if (syncing) return; // the remote is slow
+    if (syncing || !isInitialized()) return; // the remote can be slow
     syncing = true;
     sync().catch(() => {}).finally(() => (syncing = false));
   }, pollMs);

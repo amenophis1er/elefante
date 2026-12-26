@@ -13,7 +13,10 @@ function refuseToRun(): never {
 function checkSize(fields: unknown, fileLength: number): void {
   let left = 2 * fileLength + 10_000;
   const visit = (value: unknown) => {
-    left -= typeof value === "string" || value instanceof Uint8Array ? value.length + 1 : 1;
+    left -= 1 + (typeof value === "string" || value instanceof Uint8Array ? value.length
+      : typeof value === "number" || typeof value === "boolean" ? String(value).length
+      : value instanceof Date ? 10
+      : 0);
     if (left < 0) throw new Error("its YAML aliases stand for too much data");
     if (typeof value !== "object" || value === null || value instanceof Uint8Array) return;
     if (Array.isArray(value)) return value.forEach(visit);
@@ -52,11 +55,12 @@ export function readFieldsAsText(content: string, names: string[]): Record<strin
     const document = YAML.parseDocument(text, AS_TEXT);
     const fields = new Map<string, unknown>();
     const merged = new Map<string, unknown>();
+    let merges = 0;
     for (const { key, value } of YAML.isMap(document.contents) ? document.contents.items : []) {
       const name = String(YAML.isScalar(key) ? key.value : key);
       const isMerge = name === "<<" && YAML.isScalar(key) && key.type === "PLAIN";
-      // Only what is asked for: each conversion can go through the whole document
-      if (!isMerge && !names.includes(name)) continue;
+      // Only what is needed: each conversion can go through the whole document, and `<<` can be repeated
+      if (isMerge ? ++merges > 10 : !names.includes(name)) continue;
       try {
         const written = YAML.isNode(value) ? value.toJS(document) : value;
         if (!isMerge) fields.set(name, written);

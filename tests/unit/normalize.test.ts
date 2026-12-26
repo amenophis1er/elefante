@@ -67,7 +67,13 @@ describe("parseMemoryFile", () => {
     const start = Date.now();
     const aliases = Array.from({ length: 5_000 }, (_, i) => `k${i}: *a`).join("\n");
     expect(parse(`name: 1.10\na: &a x\n${aliases}`).name).toBe("1.10");
+    expect(parse(`name: 1.10\na: &a {x: y}\n${"<<: *a\n".repeat(5_000)}`).name).toBe("1.10");
     expect(Date.now() - start).toBeLessThan(1_500);
+  });
+
+  it("counts long numbers behind aliases by their length", () => {
+    const numbers = Array(1_000).fill("1.7976931348623157e+308").join(", ");
+    expect(() => parse(`x: &a [${numbers}]\ntags: [${"*a, ".repeat(100)}]\nnote: ${"n".repeat(100_000)}`)).toThrow("too much data");
   });
 
   it("accepts long compact lists and binary data, which have no aliases", () => {

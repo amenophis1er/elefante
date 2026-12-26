@@ -10,6 +10,8 @@ export interface CliResult {
   stderr: string;
 }
 
+const results = new WeakMap<ChildProcessWithoutNullStreams, Promise<CliResult>>();
+
 /** A separate home folder, vault and state, for running the real program. */
 export function createSandbox() {
   const root = mkdtempSync(join(tmpdir(), "elefante-cli-"));
@@ -26,12 +28,14 @@ export function createSandbox() {
     USERPROFILE: home,
     ELEFANTE_VAULT_DIR: vault,
     ELEFANTE_STATE_DIR: join(root, "state"),
+    GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
     GIT_CONFIG_NOSYSTEM: "1",
   };
   const running = new Set<ChildProcessWithoutNullStreams>();
 
   function start(...args: string[]): ChildProcessWithoutNullStreams {
     const child = spawn(process.execPath, [inject("cliPath"), ...args], { cwd: root, env });
+    results.set(child, collect(child));
     running.add(child);
     child.on("close", () => running.delete(child));
     child.stdin.on("error", () => {}); // the program may end first
@@ -60,13 +64,22 @@ export function createSandbox() {
   };
 }
 
+/** Everything the program printed, and how it ended. Works after it has ended too. */
 export function finished(child: ChildProcessWithoutNullStreams): Promise<CliResult> {
-  return new Promise((resolve, reject) => {
+  return results.get(child)!;
+}
+
+function collect(child: ChildProcessWithoutNullStreams): Promise<CliResult> {
+  const result = new Promise<CliResult>((resolve, reject) => {
     let stdout = "";
     let stderr = "";
+    child.stdout.setEncoding("utf-8"); // a character can be split over two chunks
+    child.stderr.setEncoding("utf-8");
     child.stdout.on("data", (data) => (stdout += data));
     child.stderr.on("data", (data) => (stderr += data));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
+  result.catch(() => {}); // only a problem for those who ask for it
+  return result;
 }

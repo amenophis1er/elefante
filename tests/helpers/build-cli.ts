@@ -11,11 +11,12 @@ declare module "vitest" {
 
 /** Compiles the current source, so tests can run the real program as separate processes. */
 export default function setup(project: TestProject): () => void {
-  const root = process.cwd();
+  const root = project.config.root;
   const dir = join(root, "node_modules", ".cache", `elefante-cli-${process.pid}`);
   mkdirSync(dir, { recursive: true });
   copyFileSync(join(root, "package.json"), join(dir, "package.json"));
   execFileSync(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "--outDir", join(dir, "dist"), "--declaration", "false", "--declarationMap", "false", "--sourceMap", "false"], {
+    cwd: root,
     stdio: "inherit",
   });
   project.provide("cliPath", join(dir, "dist", "cli.js"));

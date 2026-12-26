@@ -244,6 +244,60 @@ exec '${real}' "$@"
     expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
   });
 
+  it("still undoes a connection when the first sync was offline and the next one conflicts", async () => {
+    await box.run("init", remote);
+    await add("Shared");
+    const [name] = readdirSync(join(box.vault, "memories/user")).filter((n) => n.endsWith(".md"));
+    const file = join(box.vault, "memories/user", name);
+    const mine = readFileSync(file, "utf-8").replace("name: Shared", "name: Mine");
+    const config = join(box.vault, ".elefante/config.yaml");
+    writeFileSync(config, readFileSync(config, "utf-8").replace(/poll_interval_s: \d+/, "poll_interval_s: 77"));
+    await box.run("sync");
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+    const settings = readFileSync(config, "utf-8");
+    writeFileSync(file, mine);
+
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    // Only the first fetch, by the setup itself, gets through
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*) [ -e '${bin}/used' ] && { echo "fatal: Could not resolve host: x" >&2; exit 128; }; touch '${bin}/used';; esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: expect.stringContaining("could not sync yet") });
+    box.env.PATH = path;
+
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringContaining("still works as before") });
+    expect(readFileSync(file, "utf-8")).toBe(mine);
+    expect(readFileSync(config, "utf-8")).toBe(settings);
+    expect(existsSync(join(box.vault, ".git"))).toBe(false);
+    expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  it("keeps the history of a connected vault that is behind", async () => {
+    await box.run("init");
+    await add("Local");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    const other = join(box.root, "other");
+    execFileSync("git", ["clone", "-q", remote, other]);
+    writeFileSync(join(other, "note.txt"), "x");
+    const inOther = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: other });
+    inOther("add", "note.txt");
+    inOther("commit", "-qm", "Other");
+    inOther("push", "-q");
+    git("fetch", "-q");
+    // As if the record had been left behind
+    writeFileSync(join(box.vault, ".git/elefante-connecting.json"), JSON.stringify({ hadGit: false, branch: null, settings: null, newSettings: null }));
+    const first = git("rev-list", "--max-parents=0", "HEAD");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(git("rev-list", "--max-parents=0", "HEAD")).toBe(first);
+    expect(existsSync(join(box.vault, ".git/elefante-connecting.json"))).toBe(false);
+  });
+
   it("uses an empty folder as it is: a link, or in a folder that can't be changed", async () => {
     rmSync(box.vault, { recursive: true, force: true });
     mkdirSync(join(box.root, "real"));

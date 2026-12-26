@@ -73,7 +73,7 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
       : result.message;
     throw new Error(`The vault was not connected, and still works as before. ${reason}`);
   }
-  if (isNewConnection) await forgetConnection();
+  if (isNewConnection) await withVaultLock(forgetIfCombined);
   return { created, sync: result };
 }
 
@@ -152,6 +152,8 @@ interface Before {
   /** What the vault's branch was called, if it had to change. */
   branch: string | null;
   settings: string | null;
+  /** The repository's settings, if they replaced those. */
+  newSettings: string | null;
 }
 
 /** In Git's own folder, where nothing syncs it. */
@@ -180,18 +182,32 @@ async function undoConnection(): Promise<void> {
     if (before.branch) await git(["branch", "-m", before.branch]);
     rmSync(file);
   } else {
-    if (before.settings !== null) writeVaultFile(CONFIG_FILE, before.settings);
+    // Unless somebody changed them since
+    if (before.settings !== null && before.newSettings !== null && vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) === before.newSettings) {
+      writeVaultFile(CONFIG_FILE, before.settings);
+    }
     rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
     createStructure();
   }
 }
 
-/** An earlier attempt that was stopped before its first sync would otherwise count as connected. */
-async function undoInterruptedConnection(): Promise<void> {
-  if (!usesGit() || !existsSync(await beforeFile())) return;
+/** Returns false while the vault and the repository could still turn out to conflict. */
+async function forgetIfCombined(): Promise<boolean> {
+  const file = await beforeFile();
+  if (!existsSync(file)) return true;
+  const { hadGit } = JSON.parse(readFileSync(file, "utf-8")) as Before;
   const { branch } = await getGitStatus();
-  const isInSync = branch && (await gitSucceeds(["merge-base", "--is-ancestor", `refs/remotes/origin/${branch}`, "HEAD"]));
-  await (isInSync ? forgetConnection() : undoConnection());
+  const theirs = `refs/remotes/origin/${branch}`;
+  // A history that started here has nothing in common with the repository's until they are combined.
+  // After that, being behind is normal, and undoing would throw away real history.
+  const isCombined = await gitSucceeds(hadGit ? ["merge-base", "--is-ancestor", theirs, "HEAD"] : ["merge-base", theirs, "HEAD"]);
+  if (isCombined) await forgetConnection();
+  return isCombined;
+}
+
+/** An earlier attempt that never got to combine the two would otherwise count as connected. */
+async function undoInterruptedConnection(): Promise<void> {
+  if (usesGit() && !(await forgetIfCombined())) await undoConnection();
 }
 
 /** Throws when the vault already syncs with something else. */
@@ -223,17 +239,23 @@ async function connect(url: string): Promise<boolean> {
     const hadGit = usesGit();
     const settings = vaultFileExists(CONFIG_FILE) ? readVaultFile(CONFIG_FILE) : null;
     if (!hadGit) await git(["init", "-q", `--initial-branch=${branch ?? "main"}`]);
-    await remember({ hadGit, branch: null, settings });
+    const before: Before = { hadGit, branch: null, settings, newSettings: null };
+    await remember(before);
     try {
-      if (hadGit) await useBranch(branch, (oldName) => remember({ hadGit, branch: oldName, settings }));
+      if (hadGit) await useBranch(branch, (oldName) => remember({ ...before, branch: oldName }));
       await git(["remote", "add", "origin", "--", url]);
       await git(["fetch", "-q", "origin"], 60_000);
       if (!hadGit) {
         // Settings that nobody changed here give way to those of the repository
         const theirs = await git(["show", `refs/remotes/origin/${branch}:${CONFIG_FILE}`]).catch(() => null);
-        if (theirs !== null && !hasOwnSettings()) writeVaultFile(CONFIG_FILE, theirs);
+        if (theirs !== null && !hasOwnSettings()) {
+          await remember({ ...before, newSettings: theirs });
+          writeVaultFile(CONFIG_FILE, theirs);
+        }
         await commitStructure();
       }
+      // Nothing in an empty repository can conflict
+      if (!(await git(["for-each-ref", "refs/remotes/origin"])).trim()) await forgetConnection();
       return true;
     } catch (err) {
       await undoConnection();

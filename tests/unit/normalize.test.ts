@@ -82,6 +82,13 @@ describe("parseMemoryFile", () => {
     expect(() => parse(`data: !!binary ${"AAAA".repeat(3_000)}`)).not.toThrow();
   });
 
+  it("keeps numbers as written through nested merges and next to any tag", () => {
+    expect(parse("a: &a { profile: 3.10 }\nb: &b { <<: *a }\n<<: *b").profile).toBe("3.10");
+    expect(parse("a: &a { profile: 3.10 }\nb: &b { <<: *a, profile: 4.10 }\n<<: [*b, *a]").profile).toBe("4.10");
+    const tagged = "x: !!omap [a: 1]\ny: !!pairs [a: 1]\nz: !!binary AAAA\nw: !!int 3\nv: !!null ~\nu: !!timestamp 2026-01-01";
+    expect(parse(`${tagged}\ntags: [3.10]`).tags).toEqual(["3.10"]);
+  });
+
   it("does not take a quoted << for a merge", () => {
     expect(parse('"<<": { profile: Wrong }\n<<: { profile: 3.10 }').profile).toBe("3.10");
   });

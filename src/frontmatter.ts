@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import matter from "gray-matter";
+import yaml from "js-yaml";
 import YAML from "yaml";
 
 function refuseToRun(): never {
@@ -46,31 +47,22 @@ export function parseFrontmatter(content: string): { data: Record<string, any>; 
   return { data, body: file.content };
 }
 
-// The other parser has already refused duplicate keys, and looking for them is slow here
-const AS_TEXT = { schema: "failsafe", uniqueKeys: false, logLevel: "error" } as const;
+// gray-matter's own parser, so that merges, aliases and duplicates mean the same, but every value
+// is the text in the file. Tags are accepted and otherwise ignored.
+const tag = (name: string, kind: "scalar" | "sequence" | "mapping") => new yaml.Type(`tag:yaml.org,2002:${name}`, { kind });
+const AS_TEXT = new yaml.Schema({
+  include: [yaml.FAILSAFE_SCHEMA],
+  implicit: [new yaml.Type("tag:yaml.org,2002:merge", { kind: "scalar", resolve: (text: unknown) => text === "<<" })],
+  explicit: [
+    ...["null", "bool", "int", "float", "timestamp", "binary"].map((name) => tag(name, "scalar")),
+    ...["omap", "pairs"].map((name) => tag(name, "sequence")),
+    tag("set", "mapping"),
+  ],
+});
 
-/** These fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
-export function readFieldsAsText(content: string, names: string[]): Record<string, unknown> {
-  const parse = (text: string) => {
-    const document = YAML.parseDocument(text, AS_TEXT);
-    const fields = new Map<string, unknown>();
-    const merged = new Map<string, unknown>();
-    let merges = 0;
-    for (const { key, value } of YAML.isMap(document.contents) ? document.contents.items : []) {
-      const name = String(YAML.isScalar(key) ? key.value : key);
-      const isMerge = name === "<<" && YAML.isScalar(key) && key.type === "PLAIN";
-      // Only what is needed: each conversion can go through the whole document, and `<<` can be repeated
-      if (isMerge ? ++merges > 10 : !names.includes(name)) continue;
-      try {
-        const written = YAML.isNode(value) ? value.toJS(document) : value;
-        if (!isMerge) fields.set(name, written);
-        else for (const [k, v] of [written].flat().flatMap((map) => Object.entries(map))) if (!merged.has(k)) merged.set(k, v);
-      } catch {
-        // one field that needs more than text says nothing about the others
-      }
-    }
-    return Object.fromEntries([...merged, ...fields]);
-  };
+/** The fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
+export function readFieldsAsText(content: string): Record<string, unknown> {
+  const parse = (text: string) => (yaml.safeLoad(text, { schema: AS_TEXT }) ?? {}) as object;
   try {
     return matter(content, { language: "yaml", engines: { javascript: refuseToRun, yaml: { parse } } }).data;
   } catch {
@@ -92,8 +84,8 @@ export function updateFrontmatter(original: string, body: string, fields: object
   if (Object.keys(theirs).length === 0) return stringifyFrontmatter(body, fields);
   const plain = stringifyFrontmatter(body, { ...fields, ...theirs });
   try {
-    const { matter: yaml } = matter(original, { language: "yaml", engines: { javascript: refuseToRun } });
-    const document = YAML.parseDocument(yaml, AS_TEXT);
+    const { matter: header } = matter(original, { language: "yaml", engines: { javascript: refuseToRun } });
+    const document = YAML.parseDocument(header, { schema: "failsafe", uniqueKeys: false, logLevel: "error" });
     if (!YAML.isMap(document.contents)) return plain;
     document.contents.items = document.contents.items.filter(({ key }) => !ours(String(YAML.isScalar(key) ? key.value : key)));
     const kept = document.toString({ lineWidth: 0 });

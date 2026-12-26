@@ -274,6 +274,12 @@ export async function startMcpServer(): Promise<void> {
   const syncTimer = setInterval(() => {
     sync().catch(() => {});
   }, pollMs);
+  // Only the connection keeps the server running, so it ends when the client is gone
+  syncTimer.unref();
+  // Everything has finished by then, apart from saves that wait for the next batch
+  process.once("beforeExit", () => void flushBatch().catch(() => {}));
+  // A client that is gone can't read replies. That must not stop a save halfway.
+  process.stdout.on("error", () => {});
 
   // Clean up on server close (chain with existing handler)
   const prevOnClose = server.server.onclose;

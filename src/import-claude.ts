@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import { parseFrontmatter } from "./frontmatter.js";
-import { createMemory, listAllMemories } from "./memory.js";
+import { checkBodyLength, createMemory, listAllMemories } from "./memory.js";
 import { toText } from "./normalize.js";
 import { detectProfile } from "./profile.js";
 import type { MemoryType } from "./types.js";
@@ -166,14 +166,14 @@ export async function importClaudeMemories(options: ImportOptions = {}): Promise
 
     const scope = mem.profile ?? "global";
     const saved = { name: mem.name, type, profile: mem.profile, body: mem.body };
-    if (options.dryRun) {
-      existing.push(saved);
-      print("would import", type, mem.name, `→ ${scope}`);
-      result.imported++;
-      continue;
-    }
-
     try {
+      if (options.dryRun) {
+        checkBodyLength(mem.body); // as createMemory does
+        existing.push(saved);
+        print("would import", type, mem.name, `→ ${scope}`);
+        result.imported++;
+        continue;
+      }
       const created = await createMemory({
         name: mem.name,
         type,

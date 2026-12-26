@@ -88,7 +88,13 @@ describe("elefante import --from claude", () => {
     const folder = join(box.home, ".claude/projects", dir.replace(/[^a-zA-Z0-9]/g, "-"), "memory");
     writeFileSync(join(folder, "a.md"), memory("x".repeat(10_001)));
     writeFileSync(join(folder, "b.md"), memory("Short"));
-    expect(await importClaude()).toMatchObject({ code: 1, stdout: expect.stringContaining("1 imported, 0 skipped, 0 left out, 1 errors") });
+    for (const [args, done] of [[["--dry-run"], "to import"], [[], "imported"]] as const) {
+      expect(await importClaude(...args)).toMatchObject({
+        code: 1,
+        stdout: expect.stringContaining(`1 ${done}, 0 skipped, 0 left out, 1 errors`),
+        stderr: expect.stringContaining("exceeds max length"),
+      });
+    }
   });
 
   it("reports files it can't read", async () => {

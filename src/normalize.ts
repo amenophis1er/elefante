@@ -4,7 +4,7 @@ import { parseFrontmatter, readFieldsAsText } from "./frontmatter.js";
 // People edit memory files by hand, so a field can be missing or hold any kind of YAML value.
 
 /** Text for any value, or null when there is none. `written` is how the file has it. */
-function toText(value: unknown, written?: unknown): string | null {
+export function toText(value: unknown, written?: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return toDate(value)?.replace("T00:00:00.000Z", "") ?? null;
   // Kept readable instead of dropped: without its profile, a project memory would show up everywhere

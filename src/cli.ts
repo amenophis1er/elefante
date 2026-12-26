@@ -16,7 +16,7 @@ import { startMcpServer } from "./mcp-server.js";
 import { DEV_API_PORT, startServer, viteDevUrl } from "./server.js";
 import type { MemoryType } from "./types.js";
 import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
-import { discoverClaudeMemories, importClaudeMemories } from "./import-claude.js";
+import { importClaudeMemories } from "./import-claude.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
@@ -221,13 +221,16 @@ program
   .description("Import memories from another source")
   .requiredOption("--from <source>", "Source to import from (claude)")
   .option("--dry-run", "Preview what would be imported without writing")
+  .option("-t, --type <type>", "Type for memories that have none (they are left out otherwise)")
+  .option("--global", "Import memories about an unknown project for every project (they are left out otherwise)")
   .action(async (opts) => {
     ensureInit();
     if (opts.from !== "claude") {
       console.error(`Unknown source: ${opts.from}. Supported: claude`);
       process.exit(1);
     }
-    await importClaudeMemories({ dryRun: opts.dryRun });
+    const { errors } = await importClaudeMemories({ dryRun: opts.dryRun, type: validateType(opts.type), global: opts.global });
+    if (errors > 0) process.exitCode = 1;
   });
 
 program

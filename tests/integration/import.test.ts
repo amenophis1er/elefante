@@ -1,0 +1,92 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSandbox } from "../helpers/cli.js";
+
+let box: ReturnType<typeof createSandbox>;
+
+/** Adds memories the way Claude Code stores them for a project folder. */
+function claudeMemories(projectDir: string, files: Record<string, string>): void {
+  const dir = join(box.home, ".claude/projects", projectDir.replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "MEMORY.md"), "- [index](x.md)\n");
+  for (const [name, type] of Object.entries(files)) {
+    writeFileSync(join(dir, `${name}.md`), `---\nname: ${name}\ndescription: About ${name}\nmetadata:\n  type: ${type}\n---\n\nText of ${name}\n`);
+  }
+}
+
+function project(path: string, remote?: string): string {
+  const dir = join(realpathSync(box.root), path);
+  mkdirSync(dir, { recursive: true });
+  if (remote) {
+    execFileSync("git", ["init", "-q"], { cwd: dir, env: box.env });
+    execFileSync("git", ["remote", "add", "origin", remote], { cwd: dir, env: box.env });
+  }
+  return dir;
+}
+
+beforeEach(async () => {
+  box = createSandbox();
+  await box.run("init");
+});
+
+afterEach(() => box.cleanup());
+
+const importClaude = (...args: string[]) => box.run("import", "--from", "claude", ...args);
+
+describe("elefante import --from claude", () => {
+  it("previews the type and scope of each memory, and imports exactly that", async () => {
+    claudeMemories(project("work/my_app.web", "git@github.com:me/app.git"), { goal: "project", style: "feedback" });
+    claudeMemories(project("notes"), { plan: "project", link: "reference", coffee: "user" });
+    claudeMemories("/gone/for-good", { lost: "project", odd: "idea" });
+
+    const preview = await importClaude("--dry-run");
+    expect(preview.code).toBe(0);
+    for (const line of [
+      /would import\s+\[project\s+\] goal → me\/app/,
+      /would import\s+\[feedback\s*\] style → me\/app/,
+      /would import\s+\[user\s+\] coffee → global/,
+      /no project\s+\[project\s+\] plan \(no Git remote in .*notes\)/,
+      /no project\s+\[reference\s*\] link /,
+      /no project\s+\[project\s+\] lost \(its project folder was not found\)/,
+      /no type\s+\[\?\s+\] odd \(.*odd\.md\)/,
+      /3 to import, 0 skipped, 4 left out, 0 errors/,
+    ]) expect(preview.stdout).toMatch(line);
+    expect((await box.run("list")).stdout).toContain("No memories found");
+
+    expect((await importClaude()).stdout).toContain("3 imported, 0 skipped, 4 left out");
+    const again = await importClaude("--global", "--type", "user");
+    expect(again.stdout).toContain("4 imported, 3 skipped, 0 left out");
+    expect((await importClaude("--global", "--type", "user")).stdout).toContain("0 imported, 7 skipped");
+    expect((await box.run("list")).stdout).toMatch(/\[reference\] link/);
+  });
+
+  it("keeps memories with the same name from different projects, and doesn't repeat mislabeled ones", async () => {
+    claudeMemories(project("one", "https://github.com/me/one.git"), { style: "feedback" });
+    claudeMemories(project("two", "https://github.com/me/two.git"), { style: "feedback" });
+    const other = join(box.home, ".claude/projects");
+    // Same name, other text
+    writeFileSync(join(other, project("two").replace(/[^a-zA-Z0-9]/g, "-"), "memory/style.md"), "---\nname: style\nmetadata:\n  type: feedback\n---\nOther text\n");
+    claudeMemories(project("copy", "https://github.com/me/copy.git"), { style: "feedback" });
+    expect((await importClaude()).stdout).toContain("3 imported, 0 skipped");
+    expect((await importClaude()).stdout).toContain("0 imported, 3 skipped");
+
+    claudeMemories(project("one"), { style: "feedback" });
+    writeFileSync(join(other, project("one").replace(/[^a-zA-Z0-9]/g, "-"), "memory/style.md"), "---\nname: style\nmetadata:\n  type: feedback\n---\nNewer text\n");
+    expect((await importClaude("--dry-run")).stdout).toMatch(/style \(already in the vault, with another text: .*style\.md\)/);
+
+    claudeMemories(project("three", "https://github.com/me/three.git"), { goal: "project" });
+    await box.run("add", "-n", "goal", "-t", "user", "-b", "Text of goal"); // as v0.1.9 imported it
+    expect((await importClaude()).stdout).toContain("already in the vault as user, but Claude has it as project");
+  });
+
+  it("reports files it can't read", async () => {
+    claudeMemories(project("notes"), { good: "user" });
+    const dir = join(box.home, ".claude/projects", project("notes").replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+    writeFileSync(join(dir, "bad.md"), "---\nname: [\n---\nx\n");
+    expect(await importClaude()).toMatchObject({
+      code: 1, stdout: expect.stringContaining("1 imported"), stderr: expect.stringMatching(/can't read .*bad\.md: /),
+    });
+  });
+});

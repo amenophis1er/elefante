@@ -1,21 +1,20 @@
-import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { homedir } from "node:os";
-import { promisify } from "node:util";
 import { parseFrontmatter } from "./frontmatter.js";
 import { createMemory, listAllMemories } from "./memory.js";
-import { normalizeRemote } from "./profile.js";
+import { toText } from "./normalize.js";
+import { detectProfile } from "./profile.js";
 import type { MemoryType } from "./types.js";
 import { MEMORY_TYPES } from "./types.js";
 
-const exec = promisify(execFile);
-
 interface ClaudeMemory {
   name: string;
-  type: MemoryType;
+  /** null when the file doesn't say, or says something Elefante doesn't know. */
+  type: MemoryType | null;
   description: string | null;
   body: string;
+  /** null when Claude's project has no Git remote, or its folder is gone. */
   profile: string | null;
   sourcePath: string;
   projectDir: string | null;
@@ -25,51 +24,37 @@ function claudeProjectsDir(): string {
   return join(homedir(), ".claude", "projects");
 }
 
-function reconstructPath(claudeName: string): string {
-  // Claude encodes paths as: -Users-amen-Projects-Perso-x-phone-xpbx
-  // Naive dash-to-slash fails for paths containing dashes (x-phone → x/phone).
-  // Instead, walk the filesystem progressively to resolve ambiguity.
-  const segments = claudeName.replace(/^-/, "").split("-");
-  let resolved = "/";
-
-  let i = 0;
-  while (i < segments.length) {
-    // Try increasingly longer dash-joined segments to find a real directory
-    let found = false;
-    for (let j = segments.length; j > i; j--) {
-      const candidate = segments.slice(i, j).join("-");
-      const testPath = join(resolved, candidate);
-      if (existsSync(testPath)) {
-        resolved = testPath;
-        i = j;
-        found = true;
-        break;
-      }
+/**
+ * The folder that Claude's name for a project stands for. Claude replaces everything but
+ * letters and digits with a dash, so the folders on disk decide what `-Users-me-my-app` means.
+ * Returns null when there is no such folder, or more than one.
+ */
+function findProjectDir(claudeName: string): string | null {
+  const found: string[] = [];
+  const search = (dir: string, rest: string) => {
+    let names: string[];
+    try {
+      names = readdirSync(dir, { withFileTypes: true }).filter((e) => !e.isFile()).map((e) => e.name);
+    } catch {
+      return; // not a folder, or not readable
     }
-    if (!found) {
-      // Fallback: take the single segment
-      resolved = join(resolved, segments[i]);
-      i++;
+    for (const name of names) {
+      const encoded = name.replace(/[^a-zA-Z0-9]/g, "-");
+      if (rest === encoded) found.push(join(dir, name));
+      else if (rest.startsWith(`${encoded}-`)) search(join(dir, name), rest.slice(encoded.length + 1));
     }
-  }
-
-  return resolved;
+  };
+  search("/", claudeName.replace(/^-/, ""));
+  return found.length === 1 ? found[0] : null;
 }
 
-async function getGitRemote(dir: string): Promise<string | null> {
-  if (!existsSync(join(dir, ".git"))) return null;
-  try {
-    const { stdout } = await exec("git", ["remote", "get-url", "origin"], {
-      cwd: dir,
-      timeout: 5000,
-    });
-    return normalizeRemote(stdout.trim());
-  } catch {
-    return null;
-  }
+function readType(data: Record<string, any>): MemoryType | null {
+  // Claude Code nests it now; older files have it at the top
+  return [data.metadata?.type, data.type].find((type) => MEMORY_TYPES.includes(type)) ?? null;
 }
 
-export async function discoverClaudeMemories(): Promise<ClaudeMemory[]> {
+/** Files that can't be read are added to `unreadable`, with the reason. */
+export async function discoverClaudeMemories(unreadable: string[] = []): Promise<ClaudeMemory[]> {
   const projectsDir = claudeProjectsDir();
   if (!existsSync(projectsDir)) return [];
 
@@ -81,33 +66,29 @@ export async function discoverClaudeMemories(): Promise<ClaudeMemory[]> {
     const memoryDir = join(projectsDir, projectEntry.name, "memory");
     if (!existsSync(memoryDir)) continue;
 
-    const realPath = reconstructPath(projectEntry.name);
-    const profile = await getGitRemote(realPath);
-
     const files = readdirSync(memoryDir)
       .filter((f) => f.endsWith(".md") && f !== "MEMORY.md");
+    if (files.length === 0) continue;
+
+    const projectDir = findProjectDir(projectEntry.name);
+    const profile = projectDir && (await detectProfile(projectDir));
 
     for (const file of files) {
       const filePath = join(memoryDir, file);
       try {
-        const raw = readFileSync(filePath, "utf-8");
-        const { data, body } = parseFrontmatter(raw);
-
-        const type = MEMORY_TYPES.includes(data.type as MemoryType)
-          ? (data.type as MemoryType)
-          : "user";
-
+        const { data, body } = parseFrontmatter(readFileSync(filePath, "utf-8"));
         memories.push({
-          name: data.name || basename(file, ".md"),
-          type,
-          description: data.description || null,
+          name: toText(data.name) ?? basename(file, ".md"),
+          type: readType(data),
+          description: toText(data.description),
           body: body.trim(),
           profile,
           sourcePath: filePath,
-          projectDir: realPath,
+          projectDir,
         });
-      } catch {
-        // skip malformed files
+      } catch (err) {
+        const [reason] = (err instanceof Error ? err.message : String(err)).split("\n");
+        unreadable.push(`${filePath}: ${reason.replace(/:$/, "")}`);
       }
     }
   }
@@ -115,60 +96,110 @@ export async function discoverClaudeMemories(): Promise<ClaudeMemory[]> {
   return memories;
 }
 
-export async function importClaudeMemories(
-  options: { dryRun?: boolean } = {}
-): Promise<{ imported: number; skipped: number; errors: number }> {
-  const claudeMemories = await discoverClaudeMemories();
+export interface ImportOptions {
+  dryRun?: boolean;
+  /** Type for memories that have none. Without it, they are left out. */
+  type?: MemoryType;
+  /** Import project memories as global when their project isn't known. Without it, they are left out. */
+  global?: boolean;
+}
 
-  if (claudeMemories.length === 0) {
+export interface ImportResult {
+  imported: number;
+  /** Already in the vault. */
+  skipped: number;
+  /** Left out because their type or project is not known. */
+  flagged: number;
+  errors: number;
+}
+
+/** These are about one project, so without it they would show up where they don't belong. */
+const NEEDS_PROJECT: MemoryType[] = ["project", "reference"];
+
+export async function importClaudeMemories(options: ImportOptions = {}): Promise<ImportResult> {
+  const unreadable: string[] = [];
+  const claudeMemories = await discoverClaudeMemories(unreadable);
+  const result: ImportResult = { imported: 0, skipped: 0, flagged: 0, errors: unreadable.length };
+
+  if (claudeMemories.length + unreadable.length === 0) {
     console.log("No Claude Code memories found in ~/.claude/projects/");
-    return { imported: 0, skipped: 0, errors: 0 };
+    return result;
   }
 
-  // Check for existing memories to avoid duplicates
-  const existing = listAllMemories();
-  const existingNames = new Set(existing.map((m) => `${m.type}:${m.name}`));
+  const existing = listAllMemories().map(({ name, type, profile, body }) => ({ name, type, profile, body }));
+  const projects = new Set(claudeMemories.map((m) => m.sourcePath.slice(0, -basename(m.sourcePath).length)));
+  console.log(`Found ${claudeMemories.length} Claude memories across ${projects.size} projects\n`);
 
-  let imported = 0;
-  let skipped = 0;
-  let errors = 0;
-
-  console.log(`Found ${claudeMemories.length} Claude memories across ${new Set(claudeMemories.map((m) => m.projectDir)).size} projects\n`);
+  const print = (what: string, type: MemoryType | null, name: string, note: string) =>
+    console.log(`  ${what.padEnd(12)}  [${(type ?? "?").padEnd(9)}] ${name} ${note}`);
+  let withoutType = 0;
+  let withoutProject = 0;
 
   for (const mem of claudeMemories) {
-    const key = `${mem.type}:${mem.name}`;
-    if (existingNames.has(key)) {
-      if (!options.dryRun) {
-        console.log(`  skip  [${mem.type}] ${mem.name} (already exists)`);
-      }
-      skipped++;
+    const type = mem.type ?? options.type ?? null;
+
+    // The same text counts whatever its type, and when global, because v0.1 could get these wrong
+    const same = existing.find(
+      (m) =>
+        m.name === mem.name &&
+        ((m.profile === mem.profile && (m.type === type || m.body === mem.body)) || (m.profile === null && m.body === mem.body))
+    );
+    if (same) {
+      let difference = "";
+      if (type && same.type !== type) difference = ` as ${same.type}, but Claude has it as ${type}`;
+      else if (same.body !== mem.body) difference = `, with another text: ${mem.sourcePath}`;
+      print("skip", type, mem.name, `(already in the vault${difference})`);
+      result.skipped++;
       continue;
     }
 
-    const scope = mem.profile ? mem.profile : "global";
+    if (!type) {
+      print("no type", type, mem.name, `(${mem.sourcePath})`);
+      withoutType++;
+      continue;
+    }
+    if (!mem.profile && NEEDS_PROJECT.includes(type) && !options.global) {
+      print("no project", type, mem.name, `(${mem.projectDir ? `no Git remote in ${mem.projectDir}` : "its project folder was not found"})`);
+      withoutProject++;
+      continue;
+    }
 
+    const scope = mem.profile ?? "global";
+    existing.push({ name: mem.name, type, profile: mem.profile, body: mem.body });
     if (options.dryRun) {
-      console.log(`  would import  [${mem.type.padEnd(9)}] ${mem.name} → ${scope}`);
-      imported++;
+      print("would import", type, mem.name, `→ ${scope}`);
+      result.imported++;
       continue;
     }
 
     try {
       const created = await createMemory({
         name: mem.name,
-        type: mem.type,
+        type,
         body: mem.body,
         description: mem.description ?? undefined,
         profile: mem.profile ?? undefined,
       });
-      console.log(`  imported  [${mem.type.padEnd(9)}] ${created.name} (${created.id}) → ${scope}`);
-      imported++;
+      print("imported", type, created.name, `(${created.id}) → ${scope}`);
+      result.imported++;
     } catch (err) {
-      console.error(`  error  [${mem.type}] ${mem.name}: ${err instanceof Error ? err.message : err}`);
-      errors++;
+      console.error(`  error  [${type}] ${mem.name}: ${err instanceof Error ? err.message : err}`);
+      result.errors++;
     }
   }
 
-  console.log(`\n${imported} imported, ${skipped} skipped, ${errors} errors`);
-  return { imported, skipped, errors };
+  for (const problem of unreadable) console.error(`  can't read  ${problem}`);
+
+  result.flagged = withoutType + withoutProject;
+  console.log(
+    `\n${result.imported} ${options.dryRun ? "to import" : "imported"}, ${result.skipped} skipped, ` +
+      `${result.flagged} left out, ${result.errors} errors`
+  );
+  if (withoutType > 0) {
+    console.log(`\n${withoutType} without a known type. To import them, add --type <${MEMORY_TYPES.join("|")}>.`);
+  }
+  if (withoutProject > 0) {
+    console.log(`\n${withoutProject} about a project that could not be found. To import them for every project, add --global.`);
+  }
+  return result;
 }

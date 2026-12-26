@@ -51,7 +51,7 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
   const hadGit = usesGit();
   const added = created ? await clone(url).then(() => null) : await addRemote(url);
   // Settings that nobody changed here give way to those of the repository
-  const useTheirs = added !== null && !hadGit && (await hasSettings(added)) && !hasOwnSettings();
+  const useTheirs = added !== null && !hadGit && (await hasSettings(added.remote)) && !hasOwnSettings();
   if (useTheirs) deleteVaultFile(CONFIG_FILE);
   const files = createStructure(!useTheirs);
   // Later on, new files of an existing vault are the user's own changes. A failure shows up in the sync.
@@ -61,7 +61,10 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
   if (added && (result.status === "conflict" || result.status === "error")) {
     // Otherwise nothing could be saved until the user has repaired it with Git
     await withVaultLock(async () => {
-      if (hadGit) await git(["remote", "remove", added]);
+      if (hadGit) {
+        await git(["remote", "remove", added.remote]);
+        if (added.oldBranch) await git(["branch", "-m", added.oldBranch]);
+      }
       else rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
       createStructure();
     });
@@ -125,8 +128,14 @@ function sameUrl(current: string, url: string): boolean {
   return bare(current) === bare(url) || bare(withoutUser(current)) === bare(url);
 }
 
-/** Connects the vault that is already here to `url`. Returns the remote's name if it is a new one. */
-async function addRemote(url: string): Promise<string | null> {
+interface Connection {
+  remote: string;
+  /** What the vault's branch was called before, if it had to change. */
+  oldBranch?: string;
+}
+
+/** Connects the vault that is already here to `url`. Returns null when it already was. */
+async function addRemote(url: string): Promise<Connection | null> {
   if (usesGit()) {
     const remote = await findRemote((await getGitStatus()).branch ?? "");
     const current = remote && (await git(["remote", "get-url", remote])).trim();
@@ -142,14 +151,28 @@ async function addRemote(url: string): Promise<string | null> {
   const heads = await git(["ls-remote", "--symref", "--", url, "HEAD"]).catch((err) => {
     throw new Error(explainGitError(err));
   });
+  // Under another name, both would sync without ever seeing each other's memories
+  const theirs = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1];
+  let oldBranch: string | undefined;
   if (!usesGit()) {
-    const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1] ?? "main";
-    await git(["init", "-q", `--initial-branch=${branch}`]);
+    await git(["init", "-q", `--initial-branch=${theirs ?? "main"}`]);
+  } else {
+    const { branch } = await getGitStatus();
+    if (theirs && branch && branch !== theirs) {
+      if (await gitSucceeds(["rev-parse", "--verify", "-q", `refs/heads/${theirs}`])) {
+        throw new Error(
+          `The repository uses the branch ${theirs}, but this vault is on ${branch} and also has a ${theirs}. ` +
+            `Run \`git switch ${theirs}\` in ${VAULT_DIR}, or delete that branch, then try again.`
+        );
+      }
+      await git(["branch", "-m", theirs]);
+      oldBranch = branch;
+    }
   }
   await git(["remote", "add", "origin", "--", url]).catch((err) => {
     throw new Error(explainGitError(err));
   });
-  return "origin";
+  return { remote: "origin", oldBranch };
 }
 
 async function hasSettings(remote: string): Promise<boolean> {

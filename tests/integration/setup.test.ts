@@ -124,12 +124,13 @@ describe("elefante init", () => {
     const config = join(box.vault, ".elefante/config.yaml");
     const changed = readFileSync(config, "utf-8").replace(/poll_interval_s: \d+/, "poll_interval_s: 77");
     writeFileSync(config, changed);
-    if (usedGit) git("init", "-q");
+    if (usedGit) git("init", "-q", "--initial-branch=mine");
     await add("Local");
 
     expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringMatching(/not connected.*not the same.*config\.yaml/) });
     expect(readFileSync(config, "utf-8")).toBe(changed);
     expect(existsSync(join(box.vault, ".git"))).toBe(usedGit);
+    if (usedGit) expect(git("branch", "--format=%(refname:short)").trim()).toBe("mine");
     expect(await add("Still works")).toMatchObject({ code: 0, stderr: "" });
 
     if (usedGit) return; // its history has the other settings, so that takes a Git repair
@@ -149,6 +150,19 @@ describe("elefante init", () => {
     expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
     expect(readFileSync(config, "utf-8")).toContain("poll_interval_s: 77");
     expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("shares memories with a repository whose branch has another name", async () => {
+    await box.run("init", remote);
+    await add("Theirs");
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+    git("init", "-q", "--initial-branch=master");
+    await add("Ours");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect((await box.run("list")).stdout).toMatch(/Ours[^]*Theirs|Theirs[^]*Ours/);
+    expect(git("ls-remote", "--heads", "origin")).toMatch(/^\S+\trefs\/heads\/main\n$/);
+    expect(sent().match(/user\/mem_/g)).toHaveLength(2);
   });
 
   it("uses an empty folder as it is: a link, or in a folder that can't be changed", async () => {

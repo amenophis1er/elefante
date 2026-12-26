@@ -147,6 +147,18 @@ describe("elefante init", () => {
     rmSync(box.vault, { recursive: true });
     await box.run("init");
     await add("Local");
+    // The connection drops after the first of the two fetches
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*) [ -e '${bin}/used' ] && { echo "fatal: Could not resolve host: x" >&2; exit 128; }; touch '${bin}/used';; esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: expect.stringContaining("could not sync yet") });
+    box.env.PATH = path;
     expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
     expect(readFileSync(config, "utf-8")).toContain("poll_interval_s: 77");
     expect(git("status", "--porcelain")).toBe("");

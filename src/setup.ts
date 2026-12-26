@@ -9,7 +9,6 @@ import { DEFAULT_VAULT_CONFIG, type SyncResult } from "./types.js";
 import {
   CONFIG_FILE,
   commit,
-  deleteVaultFile,
   explainGitError,
   findRemote,
   getGitStatus,
@@ -52,9 +51,11 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
   const hadGit = usesGit();
   const added = created ? await clone(url).then(() => null) : await addRemote(url);
   // Settings that nobody changed here give way to those of the repository
-  const useTheirs = added !== null && !hadGit && (await hasSettings(added.remote)) && !hasOwnSettings();
-  if (useTheirs) deleteVaultFile(CONFIG_FILE);
-  const files = createStructure(!useTheirs);
+  if (added && !hadGit && !hasOwnSettings()) {
+    const theirs = await fetchSettings(added.remote);
+    if (theirs !== null) writeVaultFile(CONFIG_FILE, theirs);
+  }
+  const files = createStructure();
   // Later on, new files of an existing vault are the user's own changes. A failure shows up in the sync.
   if (!hadGit) await withVaultLock(() => commit("Initialize elefante vault", files)).catch(() => {});
 
@@ -189,16 +190,16 @@ async function addRemote(url: string): Promise<Connection | null> {
   return { remote: "origin", oldBranch };
 }
 
-async function hasSettings(remote: string): Promise<boolean> {
+async function fetchSettings(remote: string): Promise<string | null> {
   const { branch } = await getGitStatus();
   await git(["fetch", "-q", remote], 60_000).catch(() => {}); // the sync reports it
-  return gitSucceeds(["cat-file", "-e", `refs/remotes/${remote}/${branch}:${CONFIG_FILE}`]);
+  return git(["show", `refs/remotes/${remote}/${branch}:${CONFIG_FILE}`]).catch(() => null);
 }
 
 const hasOwnSettings = () => vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) !== YAML.stringify(DEFAULT_VAULT_CONFIG);
 
 /** Returns the files that every vault has. */
-function createStructure(withSettings = true): string[] {
+function createStructure(): string[] {
   const dirs = [
     "memories/user",
     "memories/feedback",
@@ -215,8 +216,8 @@ function createStructure(withSettings = true): string[] {
   }
 
   // Write default config if not present
-  if (withSettings && !vaultFileExists(CONFIG_FILE)) {
+  if (!vaultFileExists(CONFIG_FILE)) {
     writeVaultFile(CONFIG_FILE, YAML.stringify(DEFAULT_VAULT_CONFIG));
   }
-  return [...dirs.map((dir) => `${dir}/.gitkeep`), ...(withSettings ? [CONFIG_FILE] : [])];
+  return [...dirs.map((dir) => `${dir}/.gitkeep`), CONFIG_FILE];
 }

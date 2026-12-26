@@ -162,6 +162,8 @@ interface Before {
   settings: string | null;
   /** The repository's settings, if they replaced those. */
   newSettings: string | null;
+  /** The first commit, in a history that started here. */
+  firstCommit: string | null;
 }
 
 function remember(before: Before): void {
@@ -210,11 +212,14 @@ async function undoInterruptedConnection(): Promise<void> {
 }
 
 /** Whether the user combined the vault and the repository with Git. After a sync, the record is gone. */
-async function isCombined({ hadGit }: Before): Promise<boolean> {
-  const theirs = (await git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin"])).split("\n").filter(Boolean);
-  for (const ref of theirs) {
-    // A history that started here has nothing in common with the repository's until then
-    if (await gitSucceeds(["merge-base", ...(hadGit ? ["--is-ancestor"] : []), ref, ownHead()])) return true;
+async function isCombined({ hadGit, firstCommit }: Before): Promise<boolean> {
+  const theirs = (await git(["for-each-ref", "--format=%(objectname)", "refs/remotes/origin"])).split("\n").filter(Boolean);
+  for (const commit of theirs) {
+    const shared = await git(["merge-base", commit, ownHead()]).then((id) => id.trim(), () => null);
+    if (shared === commit) return true;
+    // A history that started here has nothing in common with the repository's until then, except
+    // that two vaults made in the same second can have the same first commit
+    if (!hadGit && shared && shared !== firstCommit) return true;
   }
   return false;
 }
@@ -248,7 +253,7 @@ async function connect(url: string): Promise<boolean> {
     const hadGit = usesGit();
     const settings = vaultFileExists(CONFIG_FILE) ? readVaultFile(CONFIG_FILE) : null;
     if (!hadGit) await git(["init", "-q", `--initial-branch=${branch ?? "main"}`]);
-    const before: Before = { hadGit, renamed: null, settings, newSettings: null };
+    const before: Before = { hadGit, renamed: null, settings, newSettings: null, firstCommit: null };
     remember(before);
     try {
       if (hadGit) await useBranch(branch, (from, to) => remember({ ...before, renamed: { from, to } }));
@@ -258,10 +263,13 @@ async function connect(url: string): Promise<boolean> {
         // Settings that nobody changed here give way to those of the repository
         const theirs = await git(["show", `refs/remotes/origin/${branch}:${CONFIG_FILE}`]).catch(() => null);
         if (theirs !== null && !hasOwnSettings()) {
-          remember({ ...before, newSettings: theirs });
+          before.newSettings = theirs;
+          remember(before);
           writeVaultFile(CONFIG_FILE, theirs);
         }
         await commitStructure();
+        before.firstCommit = await git(["rev-parse", "HEAD"]).then((id) => id.trim(), () => null);
+        remember(before);
       }
       return true;
     } catch (err) {

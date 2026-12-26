@@ -219,6 +219,8 @@ exec '${real}' "$@"
   });
 
   it("keeps Git's data when a merge can't be undone, and repairs that on the next try", async () => {
+    // Gives both vaults the same first commit, as when they are made in the same second
+    box.env.GIT_AUTHOR_DATE = box.env.GIT_COMMITTER_DATE = "2026-01-01T00:00:00Z";
     await box.run("init", remote);
     await add("Shared");
     const [name] = readdirSync(join(box.vault, "memories/user")).filter((n) => n.endsWith(".md"));

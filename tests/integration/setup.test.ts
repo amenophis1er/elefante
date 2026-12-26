@@ -244,7 +244,7 @@ exec '${real}' "$@"
     expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
   });
 
-  it("still undoes a connection when the first sync was offline and the next one conflicts", async () => {
+  it.each([true, false])("still undoes a connection when the first sync was offline and the next one conflicts (settings file: %s)", async (hasFile) => {
     await box.run("init", remote);
     await add("Shared");
     const [name] = readdirSync(join(box.vault, "memories/user")).filter((n) => n.endsWith(".md"));
@@ -256,6 +256,7 @@ exec '${real}' "$@"
     rmSync(box.vault, { recursive: true });
     await box.run("init");
     const settings = readFileSync(config, "utf-8");
+    if (!hasFile) rmSync(config);
     writeFileSync(file, mine);
 
     const bin = join(box.root, "bin");

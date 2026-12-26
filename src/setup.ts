@@ -9,6 +9,7 @@ import { DEFAULT_VAULT_CONFIG, type SyncResult } from "./types.js";
 import {
   CONFIG_FILE,
   commit,
+  deleteVaultFile,
   explainGitError,
   findRemote,
   getGitStatus,
@@ -193,8 +194,9 @@ async function undoConnection(): Promise<void> {
     rmSync(file);
   } else {
     // Unless somebody changed them since
-    if (before.settings !== null && before.newSettings !== null && vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) === before.newSettings) {
-      writeVaultFile(CONFIG_FILE, before.settings);
+    if (before.newSettings !== null && vaultFileExists(CONFIG_FILE) && readVaultFile(CONFIG_FILE) === before.newSettings) {
+      if (before.settings !== null) writeVaultFile(CONFIG_FILE, before.settings);
+      else deleteVaultFile(CONFIG_FILE); // the default ones are written below
     }
     rmSync(join(VAULT_DIR, ".git"), { recursive: true, force: true });
     createStructure();

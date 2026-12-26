@@ -165,6 +165,17 @@ describe("elefante init", () => {
     expect(sent().match(/user\/mem_/g)).toHaveLength(2);
   });
 
+  it("starts an empty repository on its own default branch, so other devices find the memories", async () => {
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/trunk"], { cwd: remote, env: box.env });
+    await box.run("init");
+    await add("Ours");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(git("ls-remote", "--heads", "origin")).toMatch(/^\S+\trefs\/heads\/trunk\n$/);
+    rmSync(box.vault, { recursive: true });
+    await box.run("init", remote);
+    expect((await box.run("list")).stdout).toContain("Ours");
+  });
+
   it("uses an empty folder as it is: a link, or in a folder that can't be changed", async () => {
     rmSync(box.vault, { recursive: true, force: true });
     mkdirSync(join(box.root, "real"));

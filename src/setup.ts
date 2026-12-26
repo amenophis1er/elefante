@@ -1,4 +1,5 @@
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import YAML from "yaml";
 import { VAULT_DIR } from "./auth.js";
@@ -128,6 +129,19 @@ function sameUrl(current: string, url: string): boolean {
   return bare(current) === bare(url) || bare(withoutUser(current)) === bare(url);
 }
 
+/** An empty repository has a default branch too, but only a clone tells its name. */
+async function emptyRepositoryBranch(url: string): Promise<string | undefined> {
+  const folder = mkdtempSync(join(tmpdir(), "elefante-"));
+  try {
+    await runGit(["clone", "-q", "--bare", "--", url, folder], { cwd: folder, timeout: 60_000 });
+    return (await runGit(["symbolic-ref", "--short", "HEAD"], { cwd: folder })).trim();
+  } catch {
+    return undefined;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 interface Connection {
   remote: string;
   /** What the vault's branch was called before, if it had to change. */
@@ -152,7 +166,7 @@ async function addRemote(url: string): Promise<Connection | null> {
     throw new Error(explainGitError(err));
   });
   // Under another name, both would sync without ever seeing each other's memories
-  const theirs = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1];
+  const theirs = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(heads)?.[1] ?? (await emptyRepositoryBranch(url));
   let oldBranch: string | undefined;
   if (!usesGit()) {
     await git(["init", "-q", `--initial-branch=${theirs ?? "main"}`]);

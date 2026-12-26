@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { isUtf8 } from "node:buffer";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
@@ -232,19 +232,25 @@ export function listMemoryFiles(skipped: SkippedFile[] = []): MemoryFile[] {
 
 /** Markdown files that are nowhere a memory is looked for. */
 export function listMisplacedFiles(): SkippedFile[] {
-  if (!vaultFileExists("memories")) return [];
-  return (readdirSync(join(VAULT_DIR, "memories"), { recursive: true }) as string[])
-    .map((path) => path.replaceAll("\\", "/"))
-    .filter((path) => {
-      const [type, name, ...deeper] = path.split("/");
-      const isInPlace = MEMORY_TYPES.includes(type as MemoryType) && deeper.length === 0 && name?.endsWith(".md");
-      return /\.(md|markdown)$/i.test(path) && !isInPlace;
-    })
-    .sort()
-    .map((path) => ({
-      path: `memories/${path}`,
-      reason: `memories are .md files directly in memories/${MEMORY_TYPES.join(", memories/")}`,
-    }));
+  const skipped: SkippedFile[] = [];
+  const reason = `memories are .md files directly in memories/${MEMORY_TYPES.join(", memories/")}`;
+  // Not readdir's `recursive`, which follows links out of the vault
+  const scan = (folder: string, holdsMemories: boolean) => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(join(VAULT_DIR, folder), { withFileTypes: true });
+    } catch {
+      return; // not readable
+    }
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const path = `${folder}/${entry.name}`;
+      if (holdsMemories && entry.name.endsWith(".md")) continue; // listMemoryFiles looks at these
+      if (entry.isDirectory()) scan(path, folder === "memories" && MEMORY_TYPES.includes(entry.name as MemoryType));
+      else if (entry.isFile() && /\.(md|markdown)$/i.test(entry.name)) skipped.push({ path, reason });
+    }
+  };
+  if (vaultFileExists("memories")) scan("memories", false);
+  return skipped;
 }
 
 export function listAllMemories(): Memory[] {

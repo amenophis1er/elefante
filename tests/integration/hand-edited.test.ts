@@ -86,7 +86,13 @@ describe("files edited by hand", () => {
     for (const name of ["user/work/mem_sub.md", "mem_top.md", "user/mem_x.markdown", "user/mem_upper.MD"]) {
       writeFileSync(join(box.vault, "memories", name), "---\nname: Lost\n---\ntext\n");
     }
+    const outside = join(box.root, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "secret.md"), "private");
+    symlinkSync(outside, join(box.vault, "memories/linked"));
+    symlinkSync(outside, join(box.vault, "memories/user/work/linked"));
     const { stdout } = await box.run("status");
+    expect(stdout).not.toContain("secret");
     expect(stdout).toMatch(/Memories: +3\n/);
     for (const name of ["user/work/mem_sub.md", "mem_top.md", "user/mem_x.markdown", "user/mem_upper.MD"]) {
       expect(stdout).toContain(`memories/${name}: memories are .md files directly in memories/user`);

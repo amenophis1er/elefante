@@ -56,7 +56,7 @@ function withAccess(memory: Memory, access: Access | null | undefined): Memory {
   return access ? { ...memory, ...access } : memory;
 }
 
-function checkBodyLength(body: string): void {
+export function checkBodyLength(body: string): void {
   const max = getConfig().memory.max_body_length;
   if (max > 0 && body.length > max) {
     throw new Error(`Body exceeds max length of ${max} characters`);

@@ -17,6 +17,8 @@ export interface Connection {
   command: string;
   args: string[];
   env: Record<string, string>;
+  /** Switched off by the user, so the agent doesn't start it. */
+  isOff?: boolean;
 }
 
 export interface Agent {
@@ -65,8 +67,9 @@ export const AGENTS: Agent[] = [
     name: "Codex",
     settingsFile: () => join(process.env.CODEX_HOME || join(homedir(), ".codex"), "config.toml"),
     async read() {
-      const servers = JSON.parse(await run("codex", ["mcp", "list", "--json"])) as { name: string; transport: unknown }[];
-      return toConnection(servers.find(({ name }) => name === SERVER)?.transport);
+      const servers = JSON.parse(await run("codex", ["mcp", "list", "--json"])) as { name: string; enabled?: boolean; transport: object }[];
+      const server = servers.find(({ name }) => name === SERVER);
+      return toConnection(server && { ...server.transport, enabled: server.enabled });
     },
     async add({ command, args, env }) {
       const options = Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]);
@@ -130,6 +133,7 @@ export const vaultOf = ({ env }: Connection) => env.ELEFANTE_VAULT_DIR || DEFAUL
 
 /** Whether it is what `setup` makes. Other variables in it are the user's own. */
 export function isWanted(connection: Connection): boolean {
+  if (connection.isOff) return false;
   const wanted = wantedConnection();
   const key = (c: Connection) => JSON.stringify([c.command, c.args, vaultOf(c), c.env.ELEFANTE_STATE_DIR ?? null]);
   return key(connection) === key(wanted);
@@ -258,9 +262,9 @@ function backUp(file: string): void {
 
 function toConnection(value: unknown): Connection | null {
   if (!value || typeof value !== "object") return null;
-  const { command, args, env } = value as Partial<Connection>;
+  const { command, args, env, enabled } = value as Partial<Connection> & { enabled?: boolean };
   // One with a URL is a connection too, but never the wanted one
-  return { command: command ?? "", args: args ?? [], env: env ?? {} };
+  return { command: command ?? "", args: args ?? [], env: env ?? {}, isOff: enabled === false };
 }
 
 /** From the home folder, because a project can have settings of its own. */

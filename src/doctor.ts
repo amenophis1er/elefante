@@ -82,6 +82,7 @@ async function checkAgent(agent: Agent, hasVault: boolean): Promise<Finding[]> {
     if (vaultOf(connection) !== VAULT_DIR) {
       return [bad(`${agent.name} uses another vault: ${displayPath(vaultOf(connection))}`, `To change that, run \`${commandName()} disconnect ${agent.id}\`, then \`${commandName()} connect ${agent.id}\`.`)];
     }
+    if (connection.isOff) return [bad(`Elefante is switched off in ${agent.name}`, `Switch it on there, or run \`${commandName()} connect ${agent.id}\`.`)];
     const start = Date.now();
     if (hasVault) await checkConnection(connection);
     const seconds = ((Date.now() - start) / 1000).toFixed(1);

@@ -29,9 +29,9 @@ export async function setup(options: SetupOptions): Promise<boolean> {
   const { created } = await init();
   done(`${created ? "Vault created" : "Your vault is ready"} in ${displayPath(VAULT_DIR)}`);
   const { connected, ok } = await connectAgents([], options);
-  if (options.import || connected.some((a) => a.id === "claude")) await offerImport(options);
+  const isCopied = options.import || connected.some((a) => a.id === "claude") ? await offerImport(options) : true;
   if (connected.length > 0) printNextSteps(connected);
-  return ok;
+  return ok && isCopied;
 }
 
 /** With an empty `chosen`, all that are installed. The vault is created when there is none. */
@@ -208,25 +208,35 @@ async function offerToAllowTools(options: SetupOptions): Promise<void> {
   done(`Claude Code can save and find memories without asking. ${displayPath(claudeSettings())} now allows it`);
 }
 
-async function offerImport(options: SetupOptions): Promise<void> {
-  if (options.import === false || (options.yes && !options.import)) return;
+/** Returns false when memories that people asked for could not be copied. */
+async function offerImport(options: SetupOptions): Promise<boolean> {
+  if (options.import === false || (options.yes && !options.import)) return true;
+  const why = `To see why, run \`${commandName()} import --from claude --dry-run\`.`;
   try {
-    const { imported: count } = await importClaudeMemories({ dryRun: true, quiet: true });
-    if (count === 0) return;
+    const found = await importClaudeMemories({ dryRun: true, quiet: true });
+    if (found.imported === 0) {
+      const left = found.flagged + found.errors;
+      if (options.import) console.log(left > 0 ? `- No memories were copied from Claude Code, and ${left} left out. ${why}` : "- Claude Code has no memories that are not in your vault yet");
+      return !options.import || found.errors === 0;
+    }
     if (!options.import) {
+      const count = found.imported;
       console.log(`\nClaude Code keeps memories of its own. ${count} of them can be copied to your vault, for all your agents. The originals stay.`);
       if (!(await confirm(`Copy ${count === 1 ? "it" : "them"}?`, false))) {
-        return console.log(`To look at them first, run \`${commandName()} import --from claude --dry-run\`.`);
+        console.log(`To look at them first, run \`${commandName()} import --from claude --dry-run\`.`);
+        return true;
       }
     }
     const result = await importClaudeMemories({ quiet: true });
     await flushBatch();
     done(`${result.imported} ${result.imported === 1 ? "memory" : "memories"} copied from Claude Code`);
     const left = result.flagged + result.errors;
-    if (left > 0) console.log(`  ${left} left out. To see why, run \`${commandName()} import --from claude --dry-run\`.`);
+    if (left > 0) console.log(`  ${left} left out. ${why}`);
+    return result.errors === 0;
   } catch (err) {
     if (err instanceof StoppedError) throw err;
     failed(`The memories of Claude Code were not all copied: ${reason(err)}`);
+    return false;
   }
 }
 

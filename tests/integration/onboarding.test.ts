@@ -94,13 +94,17 @@ describe("elefante setup", () => {
     const folder = home(".claude", "projects", "-nowhere", "memory");
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "a.md"), "---\nname: Short emails\nmetadata:\n  type: user\n---\nKeep them short.\n");
-    writeFileSync(join(folder, "b.md"), "---\nname: Untyped\n---\nSomething.\n");
     await box.run("setup", "--yes");
     expect((await box.run("list")).stdout).toContain("No memories");
+    writeFileSync(join(folder, "b.md"), "---\nname: Untyped\n---\nSomething.\n");
     const result = await box.run("setup", "--yes", "--import");
     expect(result.stdout).toContain("1 memory copied from Claude Code");
     expect(result.stdout).toContain("1 left out");
     expect((await box.run("list")).stdout).toContain("Short emails");
+    // Nothing left to copy, but not everything is there
+    expect(await box.run("setup", "--yes", "--import")).toMatchObject({ code: 0, stdout: expect.stringContaining("and 1 left out") });
+    writeFileSync(join(folder, "c.md"), "---\nname: [\n---\nBroken.\n");
+    expect(await box.run("setup", "--yes", "--import")).toMatchObject({ code: 1, stdout: expect.stringContaining("and 2 left out") });
   });
 });
 

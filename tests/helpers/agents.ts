@@ -30,7 +30,7 @@ const PROGRAMS: Record<string, string> = {
     const [, action, name, ...rest] = args;
     all.servers ??= {};
     if (action === "list") {
-      console.log(JSON.stringify(Object.entries(all.servers).map(([name, transport]) => ({ name, transport }))));
+      console.log(JSON.stringify(Object.entries(all.servers).map(([name, { enabled = true, ...transport }]) => ({ name, enabled, transport }))));
       process.exit();
     } else if (action === "add") all.servers[name] = { type: "stdio", ...parse(rest) };
     else if (action === "remove") delete all.servers[name];

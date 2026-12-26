@@ -173,6 +173,17 @@ describe("elefante doctor", () => {
     expect((await box.run("log")).stdout).toContain("No changes recorded");
   });
 
+  it.each([["codex", ".codex/config.toml", "servers"], ["pi", ".pi/agent/mcp.json", "mcpServers"]])("notices when Elefante is switched off in %s", async (id, file, key) => {
+    installAgents(box, id);
+    await box.run("setup", "--yes");
+    const settings = json(file);
+    settings[key].elefante.enabled = false;
+    writeFileSync(home(file), JSON.stringify(settings));
+    expect(await box.run("doctor")).toMatchObject({ code: 1, stdout: expect.stringContaining("switched off") });
+    expect(await box.run("connect", id, "--yes")).toMatchObject({ code: 0, stderr: "" });
+    expect(await box.run("doctor")).toMatchObject({ code: 0 });
+  });
+
   it("doesn't sync the vault", async () => {
     installAgents(box, "claude");
     const git = (...args: string[]) => execFileSync("git", args, { cwd: box.root, env: box.env, encoding: "utf-8", stdio: "pipe" });

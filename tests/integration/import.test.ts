@@ -81,6 +81,16 @@ describe("elefante import --from claude", () => {
     expect((await importClaude()).stdout).toContain("already in the vault as user, but Claude has it as project");
   });
 
+  it("still imports a memory after one with the same name that could not be saved", async () => {
+    const dir = project("notes", "https://github.com/me/notes.git");
+    claudeMemories(dir, { a: "user", b: "user" });
+    const memory = (text: string) => `---\nname: same\nmetadata:\n  type: user\n---\n${text}\n`;
+    const folder = join(box.home, ".claude/projects", dir.replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+    writeFileSync(join(folder, "a.md"), memory("x".repeat(10_001)));
+    writeFileSync(join(folder, "b.md"), memory("Short"));
+    expect(await importClaude()).toMatchObject({ code: 1, stdout: expect.stringContaining("1 imported, 0 skipped, 0 left out, 1 errors") });
+  });
+
   it("reports files it can't read", async () => {
     claudeMemories(project("notes"), { good: "user" });
     const dir = join(box.home, ".claude/projects", project("notes").replace(/[^a-zA-Z0-9]/g, "-"), "memory");

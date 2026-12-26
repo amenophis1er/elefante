@@ -165,8 +165,9 @@ export async function importClaudeMemories(options: ImportOptions = {}): Promise
     }
 
     const scope = mem.profile ?? "global";
-    existing.push({ name: mem.name, type, profile: mem.profile, body: mem.body });
+    const saved = { name: mem.name, type, profile: mem.profile, body: mem.body };
     if (options.dryRun) {
+      existing.push(saved);
       print("would import", type, mem.name, `→ ${scope}`);
       result.imported++;
       continue;
@@ -180,6 +181,7 @@ export async function importClaudeMemories(options: ImportOptions = {}): Promise
         description: mem.description ?? undefined,
         profile: mem.profile ?? undefined,
       });
+      existing.push(saved);
       print("imported", type, created.name, `(${created.id}) → ${scope}`);
       result.imported++;
     } catch (err) {

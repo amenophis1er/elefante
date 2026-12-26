@@ -278,6 +278,15 @@ exec '${real}' "$@"
     expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
   });
 
+  it("keeps one state folder when the vault's path has a link in it", async () => {
+    mkdirSync(join(box.root, "real"));
+    symlinkSync(join(box.root, "real"), join(box.root, "link"));
+    box.env.ELEFANTE_VAULT_DIR = join(box.root, "link/vault");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(await add("One")).toMatchObject({ code: 0, stderr: "" });
+    expect(readdirSync(join(box.root, "state"))).toHaveLength(1);
+  });
+
   it("lets two setups at once take turns", async () => {
     await box.run("init", remote);
     await add("Shared");

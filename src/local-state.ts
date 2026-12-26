@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { VAULT_DIR } from "./auth.js";
 import type { Memory } from "./types.js";
@@ -77,15 +77,20 @@ export function loadSqlite(): SqliteModule {
   }
 }
 
+/** Also for a path that doesn't exist yet, so that it has the same name before and after. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
 /** The folder for the current vault. Each vault folder on this computer has its own. */
 export function stateDir(): string {
   const base = process.env.ELEFANTE_STATE_DIR ?? join(homedir(), ".elefante", "state");
-  let vault = resolve(VAULT_DIR);
-  try {
-    vault = realpathSync(vault);
-  } catch {
-    // Not created yet
-  }
+  const vault = realPath(resolve(VAULT_DIR));
   const hash = createHash("sha256").update(vault).digest("hex").slice(0, 12);
   return join(base, `${basename(vault)}-${hash}`);
 }

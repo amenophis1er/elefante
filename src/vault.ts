@@ -121,7 +121,7 @@ export async function git(args: string[], timeoutMs = 0): Promise<string> {
         throw new Error(`The Git remote didn't answer within ${timeoutMs / 1000} seconds`);
       }
       // An editor or a terminal can be using the same repository
-      if (!REPEATABLE.includes(args[0]) || !/index\.lock': File exists/.test(stderr ?? "")) throw err;
+      if (!(REPEATABLE.includes(args[0]) || args.includes("--abort")) || !/index\.lock': File exists/.test(stderr ?? "")) throw err;
       if (attempt === 20) {
         throw new Error(
           "Another Git program is using the vault. If none is running, one was interrupted: " +

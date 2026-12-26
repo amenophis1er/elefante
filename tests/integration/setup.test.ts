@@ -187,8 +187,9 @@ describe("elefante init", () => {
     const bin = join(box.root, "bin");
     mkdirSync(bin);
     const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
-    const onFetch = (command: string) => writeFileSync(join(bin, "git"), `#!/bin/sh
-case " $* " in *" fetch "*) ${command};; esac
+    const onFetch = (command: string) => on("fetch", command);
+    const on = (words: string, command: string) => writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" ${words} "*) ${command};; esac
 exec '${real}' "$@"
 `, { mode: 0o755 });
     const path = box.env.PATH;
@@ -197,6 +198,14 @@ exec '${real}' "$@"
     onFetch(`echo "fatal: Could not resolve host: x" >&2; exit 128`);
     expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringContaining("Could not resolve host") });
     expect(existsSync(join(box.vault, ".git"))).toBe(false);
+
+    // Stopped halfway, and killed so that nothing is undone
+    onFetch(`touch '${bin}/fetching'; sleep 2`);
+    const interrupted = box.start("init", remote);
+    while (!existsSync(join(bin, "fetching"))) await new Promise((resolve) => setTimeout(resolve, 20));
+    interrupted.kill("SIGKILL");
+    await finished(interrupted);
+    expect(existsSync(join(box.vault, ".git"))).toBe(true);
 
     // Slow enough for another process to save halfway
     onFetch(`touch '${bin}/started'; sleep 1`);
@@ -207,6 +216,32 @@ exec '${real}' "$@"
     expect(await saving).toMatchObject({ code: 0, stderr: "" });
     expect(readFileSync(config, "utf-8")).toContain("poll_interval_s: 77");
     expect(sent()).toMatch(/user\/mem_/);
+  });
+
+  it("keeps Git's data when a merge can't be undone, and repairs that on the next try", async () => {
+    await box.run("init", remote);
+    await add("Shared");
+    const [name] = readdirSync(join(box.vault, "memories/user")).filter((n) => n.endsWith(".md"));
+    const file = join(box.vault, "memories/user", name);
+    const mine = readFileSync(file, "utf-8").replace("name: Shared", "name: Mine");
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+    writeFileSync(file, mine);
+
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" --abort "*) echo "fatal: no abort" >&2; exit 128;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringMatching(/not back to what it was: .*no abort[^]*run the same command again/) });
+    expect(existsSync(join(box.vault, ".git"))).toBe(true);
+
+    box.env.PATH = path;
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringContaining(`still works as before. These files are not the same here and there: memories/user/${name}`) });
+    expect(readFileSync(file, "utf-8")).toBe(mine);
+    expect(existsSync(join(box.vault, ".git"))).toBe(false);
+    expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
   });
 
   it("uses an empty folder as it is: a link, or in a folder that can't be changed", async () => {

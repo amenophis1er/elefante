@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSandbox, finished } from "../helpers/cli.js";
 
@@ -93,6 +93,13 @@ describe("elefante init", () => {
     expect(await box.run("init", other)).toMatchObject({ code: 0, stderr: "" }); // the same one, while the other doesn't exist
     execFileSync("git", ["init", "-q", "--bare", other], { env: box.env });
     expect(await box.run("init", other)).toMatchObject({ code: 1, stderr: expect.stringContaining("already syncs with") });
+  });
+
+  it("understands relative addresses, from the vault and from the terminal", async () => {
+    await box.run("init", remote);
+    git("remote", "set-url", "origin", relative(realpathSync(box.vault), realpathSync(remote)));
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(await box.run("init", relative(realpathSync(box.root), realpathSync(remote)))).toMatchObject({ code: 0, stderr: "" });
   });
 
   it("joins the branch that the repository uses", async () => {

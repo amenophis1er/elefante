@@ -42,7 +42,7 @@ export async function init(repoUrl?: string): Promise<SetupResult> {
   }
 
   // Git would look for a relative path from the vault's folder
-  const url = existsSync(repoUrl) ? resolve(repoUrl) : repoUrl;
+  const url = localRepository(repoUrl, process.cwd()) ?? repoUrl;
   if (created) await clone(url);
   else await addRemote(url);
   createStructure();
@@ -65,12 +65,18 @@ async function clone(url: string): Promise<void> {
   }
 }
 
-function sameUrl(a: string, b: string): boolean {
-  // Folders are the same only when they really are: `memory` and `memory.git` can both exist
-  if (existsSync(a) && existsSync(b)) return realpathSync(a) === realpathSync(b);
-  const bare = (url: string) => url.replace(/(\.git)?\/*$/, "");
-  const real = (url: string) => bare(existsSync(url) ? realpathSync(url) : url); // a folder can have two paths
-  return bare(a) === bare(b) || real(a) === real(b);
+/** The folder that Git would use for `url` when it runs in `from`, or null when it isn't one. */
+function localRepository(url: string, from: string): string | null {
+  const path = resolve(from, url);
+  return [path, `${path}.git`].find((folder) => existsSync(folder)) ?? null;
+}
+
+/** `current` is the vault's own setting, so a relative path starts from the vault. */
+function sameUrl(current: string, url: string): boolean {
+  const [a, b] = [localRepository(current, VAULT_DIR), localRepository(url, process.cwd())];
+  if (a && b) return realpathSync(a) === realpathSync(b); // `memory` and `memory.git` can both exist
+  const bare = (address: string) => address.replace(/(\.git)?\/*$/, "");
+  return bare(current) === bare(url);
 }
 
 /** Connects the vault that is already here to `url`. */

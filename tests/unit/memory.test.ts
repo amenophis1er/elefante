@@ -20,7 +20,7 @@ import {
 } from "../../src/memory.js";
 
 import { closeLocalState, listChanges, stateDir } from "../../src/local-state.js";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SAMPLE_CREATE_INPUT } from "../helpers/fixtures.js";
 
@@ -200,6 +200,20 @@ describe("memory", () => {
     expect(updated!.name).toBe(created.name);
     expect(updated!.type).toBe(created.type);
     expect(isValidISO(updated!.updated_at)).toBe(true);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("updateMemory leaves no second file when the old one can't be deleted", async () => {
+    const { id } = await createMemory({ ...SAMPLE_CREATE_INPUT, type: "user" });
+    const folder = join(mockVaultDir.value, "memories/user");
+    chmodSync(join(folder, `${id}.md`), 0o444);
+    chmodSync(folder, 0o555);
+    try {
+      await expect(updateMemory({ id, type: "feedback" })).rejects.toThrow("EACCES");
+      expect(listAllMemories().map((m) => [m.id, m.type])).toEqual([[id, "user"]]);
+      expect(existsSync(join(mockVaultDir.value, `memories/feedback/${id}.md`))).toBe(false);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
   });
 
   it("updateMemory type change: user -> feedback, findable as feedback", async () => {

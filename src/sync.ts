@@ -430,7 +430,18 @@ function writeFiles(files: Save<unknown>["files"]): () => void {
   const set = (path: string, content: string | Buffer | null) =>
     content === null ? deleteVaultFile(path) : writeVaultFile(path, content);
   const undo = () => {
-    for (const [path, content] of before.reverse()) set(path, content);
+    const failed = before.reverse().filter(([path, content]) => {
+      try {
+        set(path, content);
+        return false;
+      } catch {
+        const now = readVaultBytes(path); // a file that can't be written may never have changed
+        return content === null || now === null ? now !== content : !now.equals(content);
+      }
+    });
+    if (failed.length > 0) {
+      throw new Error(`The save failed, and these files could not be put back: ${failed.map(([path]) => path).join(", ")}`);
+    }
   };
   try {
     // Deletions come last, so a memory that moves is never without a file

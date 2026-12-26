@@ -66,6 +66,8 @@ async function clone(url: string): Promise<void> {
 }
 
 function sameUrl(a: string, b: string): boolean {
+  // Folders are the same only when they really are: `memory` and `memory.git` can both exist
+  if (existsSync(a) && existsSync(b)) return realpathSync(a) === realpathSync(b);
   const bare = (url: string) => url.replace(/(\.git)?\/*$/, "");
   const real = (url: string) => bare(existsSync(url) ? realpathSync(url) : url); // a folder can have two paths
   return bare(a) === bare(b) || real(a) === real(b);

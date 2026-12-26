@@ -87,6 +87,14 @@ describe("elefante init", () => {
     expect(await box.run("init", backup)).toMatchObject({ code: 1, stderr: expect.stringContaining("already syncs with") });
   });
 
+  it("tells apart two local repositories whose names differ only by .git", async () => {
+    await box.run("init", remote);
+    const other = remote.endsWith(".git") ? remote.slice(0, -4) : `${remote}.git`;
+    expect(await box.run("init", other)).toMatchObject({ code: 0, stderr: "" }); // the same one, while the other doesn't exist
+    execFileSync("git", ["init", "-q", "--bare", other], { env: box.env });
+    expect(await box.run("init", other)).toMatchObject({ code: 1, stderr: expect.stringContaining("already syncs with") });
+  });
+
   it("joins the branch that the repository uses", async () => {
     const work = join(box.root, "work");
     execFileSync("git", ["clone", "-q", remote, work], { env: box.env, stdio: "pipe" });

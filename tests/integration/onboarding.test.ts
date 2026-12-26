@@ -37,6 +37,7 @@ describe("elefante setup", () => {
       expect(entry).toMatchObject({ command: join(box.root, "bin", "node"), args: [launcher(), "mcp"], env: { ELEFANTE_VAULT_DIR: box.vault } });
     }
     expect(pi.exposure).toBe("direct");
+    expect(claude.alwaysLoad).toBe(true);
     // The test memory leaves no trace, and nothing was allowed or copied without asking
     expect((await box.run("log")).stdout).toContain("No changes recorded");
     expect(existsSync(settings())).toBe(false);

@@ -85,7 +85,7 @@ export async function startMcpServer(): Promise<void> {
       instructions: [
         `You have access to Elefante v${pkg.version}, a persistent memory vault of Markdown files.`,
         profileNote,
-        "When the user asks you to remember something, store it using memory_write.",
+        "When the user asks you to remember something, store it using memory_write. Do so even if you have a memory of your own: the user connected Elefante so that all their agents share one memory, and the others can't see yours.",
         "When the user asks about their preferences, past decisions, or project context, search with memory_search first.",
         "When the user says 'what do you know about me' or similar, use memory_list or memory_search.",
         "Memories of type 'user' or 'feedback' are typically global (apply to all projects). Memories of type 'project' or 'reference' are typically project-scoped.",
@@ -100,7 +100,7 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     "memory_write",
-    "Save something to remember in later sessions. The user's other agents can find it too. Use it when the user asks to remember something, or corrects how you work. Use type 'user' for user preferences/facts, 'feedback' for behavioral guidance, 'project' for active work context, 'reference' for external resource pointers." +
+    "Save something to remember in later sessions. All of the user's agents can find it, unlike what you keep in a memory of your own. Use it when the user asks to remember something, or corrects how you work. Use type 'user' for user preferences/facts, 'feedback' for behavioral guidance, 'project' for active work context, 'reference' for external resource pointers." +
       (detectedProfile
         ? ` Current project: "${detectedProfile}". Omit profile to auto-scope to this project. Set profile to "global" for cross-project memories (user preferences, feedback).`
         : ""),

@@ -36,6 +36,13 @@ it("starts in time for agents that wait 10 seconds, when the remote doesn't answ
   expect(Date.now() - start).toBeLessThan(8_000);
 });
 
+it("asks agents that have a memory of their own to use the shared one", async () => {
+  const server = box.start("mcp");
+  server.stdin.write(HELLO);
+  const reply = await new Promise<Buffer>((resolve) => server.stdout.once("data", resolve));
+  expect(JSON.parse(String(reply)).result.instructions).toMatch(/memory_write.*even if you have a memory of your own/);
+});
+
 describe("elefante mcp without a vault", () => {
   it("starts, says how to create one, and then works without a restart", async () => {
     rmSync(box.vault, { recursive: true });

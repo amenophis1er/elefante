@@ -48,7 +48,8 @@ export const AGENTS: Agent[] = [
       const before = readJson(this.settingsFile())?.mcpServers?.[SERVER];
       if (before) await this.remove(); // it refuses to replace one
       try {
-        const server = { type: "stdio", command, args, env };
+        // Otherwise the model only sees the names of the tools until it searches for them
+        const server = { type: "stdio", command, args, env, alwaysLoad: true };
         await run("claude", ["mcp", "add-json", "--scope", "user", SERVER, JSON.stringify(server)]);
       } catch (err) {
         if (before) await run("claude", ["mcp", "add-json", "--scope", "user", SERVER, JSON.stringify(before)]).catch(() => {});

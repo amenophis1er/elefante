@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { sep } from "node:path";
 import { Command } from "commander";
 import { VaultBusyError } from "./lock.js";
 import { createMemory, describeSkippedFiles, readMemory, deleteMemory, updateMemory, type SkippedFile } from "./memory.js";
 import { countMemories, search, listMemories, listSkippedFiles, rebuildIndex } from "./indexer.js";
 import { listChanges } from "./local-state.js";
 import { flushBatch, sync } from "./sync.js";
+import { VAULT_DIR } from "./auth.js";
+import { init } from "./setup.js";
 import * as vault from "./vault.js";
 import { startMcpServer } from "./mcp-server.js";
 import { DEV_API_PORT, startServer, viteDevUrl } from "./server.js";
@@ -26,16 +30,18 @@ program
 
 program
   .command("init")
-  .description("Create a vault in ~/.elefante/vault/")
-  .argument("[repo-url]", "Private Git repository to sync with (optional)")
+  .description("Create a vault in ~/.elefante/vault/, or complete the one that is there")
+  .argument("[repo-url]", "Private Git repository to sync with. Can be added later")
   .action(async (repoUrl?: string) => {
-    try {
-      await vault.init(repoUrl);
-      console.log(`Vault initialized at ~/.elefante/vault/`);
-      console.log(repoUrl ? `Repository: ${repoUrl}` : "It stays on this computer. No Git repository is needed.");
-    } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : err}`);
-      process.exit(1);
+    const result = await init(repoUrl);
+    console.log(`${result.created ? "Vault created" : "The vault is ready"} at ${displayPath(VAULT_DIR)}`);
+    if (!repoUrl) {
+      if (!vault.usesGit()) console.log("It stays on this computer. To sync it later, run `elefante init <repo-url>`.");
+    } else if (result.sync?.status === "ok") {
+      console.log(`It syncs with ${vault.hideCredentials(repoUrl)}`);
+    } else {
+      console.error(`\nIt could not sync yet: ${result.sync?.message}`);
+      if (result.sync?.status !== "offline") process.exitCode = 1;
     }
   });
 
@@ -48,7 +54,7 @@ program
       console.log("Vault not initialized. Run `elefante init`.");
       return;
     }
-    console.log(`Vault:     ~/.elefante/vault/`);
+    console.log(`Vault:     ${displayPath(VAULT_DIR)}`);
     if (status.sync === "git") {
       console.log(`Status:    ${status.clean ? "clean" : "dirty"}`);
       console.log(`Commit:    ${status.commit?.substring(0, 8) ?? "none"}`);
@@ -285,6 +291,20 @@ program
     await startMcpServer();
   });
 
+function displayPath(path: string): string {
+  return path.startsWith(homedir() + sep) ? `~${path.slice(homedir().length)}` : path;
+}
+
+/** Problems that people run into, in words. Never a stack trace. */
+function describeError(err: unknown): string {
+  const { code, path } = err as NodeJS.ErrnoException;
+  if (path && (code === "EACCES" || code === "EPERM" || code === "EROFS")) {
+    return `Elefante is not allowed to use ${path}. Check the permissions of that file or folder.`;
+  }
+  if (code === "ENOSPC") return "The disk is full.";
+  return err instanceof Error ? err.message : String(err);
+}
+
 function printSkippedFiles(): void {
   const note = describeSkippedFiles(listSkippedFiles());
   if (note) console.error(`${note}\n`);
@@ -326,6 +346,6 @@ try {
     console.error(`Saved, but not committed yet. The next save or sync will do it. ${reason}`);
   });
 } catch (err) {
-  console.error(`Error: ${err instanceof Error ? err.message : err}`);
+  console.error(`Error: ${describeError(err)}`);
   process.exitCode = 1;
 }

@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { MEMORY_TYPES, memoryIdSchema } from "./types.js";
+import { DEFAULT_VAULT_CONFIG, MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
 import { search, listMemories, listSkippedFiles } from "./indexer.js";
 import { describeSkippedFiles } from "./memory.js";
@@ -274,7 +274,12 @@ export async function startMcpServer(): Promise<void> {
   await server.connect(transport);
 
   // Background sync loop
-  const config = getConfig();
+  let config = DEFAULT_VAULT_CONFIG;
+  try {
+    config = getConfig();
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : err); // saving reports it too
+  }
   const pollMs = Math.max(config.sync.poll_interval_s, 10) * 1000;
 
   let syncing = false;

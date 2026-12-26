@@ -17,7 +17,8 @@ import { search } from "../../src/indexer.js";
 import { closeLocalState } from "../../src/local-state.js";
 import { createMemory, deleteMemory, listAllMemories, readMemory, updateMemory } from "../../src/memory.js";
 import { flushBatch, pull, sync } from "../../src/sync.js";
-import { getStatus, init } from "../../src/vault.js";
+import { init } from "../../src/setup.js";
+import { getStatus } from "../../src/vault.js";
 
 // Two devices, A and B, sharing one remote. All of it is in a temporary folder.
 let root: string;

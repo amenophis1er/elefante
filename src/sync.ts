@@ -9,6 +9,7 @@ import type { SyncResult } from "./types.js";
 import {
   commit,
   deleteVaultFile,
+  explainGitError,
   findGitProblem,
   getConfig,
   getGitStatus,
@@ -192,8 +193,7 @@ async function finishRebase(leftOpen: boolean): Promise<string[]> {
 }
 
 function messageOf(err: unknown): string {
-  const stderr = (err as { stderr?: string }).stderr?.trim();
-  return stderr || (err instanceof Error ? err.message : String(err));
+  return explainGitError(err);
 }
 
 const HOW_TO_RESOLVE =

@@ -689,7 +689,7 @@ The index can be deleted at any time. A missing, damaged or older-format index i
 The `elefante` CLI is the primary user-facing interface for vault management.
 
 ```
-elefante init [repo-url]       Create a vault in ~/.elefante/vault/, or clone one to sync with
+elefante init [repo-url]       Create a vault in ~/.elefante/vault/, complete one, or add sync to it
 elefante status                Show vault status (sync state, memory count)
 elefante list [--type TYPE]    List memories
 elefante search <query>        Search memories

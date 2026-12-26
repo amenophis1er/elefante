@@ -1,0 +1,141 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSandbox, finished } from "../helpers/cli.js";
+
+let box: ReturnType<typeof createSandbox>;
+let remote: string;
+
+const git = (...args: string[]) => execFileSync("git", args, { cwd: box.vault, env: box.env, encoding: "utf-8", stdio: "pipe" });
+const add = (name: string) => box.run("add", "-n", name, "-t", "user", "-b", "text");
+const sent = () => execFileSync("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: remote, env: box.env, encoding: "utf-8" });
+
+function removeIdentity(): void {
+  // As on a computer where Git can't guess one from the user and host names
+  writeFileSync(join(box.home, ".gitconfig"), "[user]\n\tuseConfigOnly = true\n[init]\n\tdefaultBranch = main\n");
+}
+
+beforeEach(() => {
+  box = createSandbox();
+  delete box.env.EMAIL;
+  remote = join(box.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", remote], { env: box.env });
+});
+
+afterEach(() => box.cleanup());
+
+describe("elefante init", () => {
+  it("works without a Git identity, and uses one that is set later", async () => {
+    removeIdentity();
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(await add("First")).toMatchObject({ code: 0, stderr: "" });
+    expect(git("log", "-1", "--format=%an <%ae>").trim()).toBe("Elefante <elefante@localhost>");
+    expect(sent()).toMatch(/memories\/user\/mem_/);
+
+    git("config", "--global", "user.name", "Ada");
+    await add("Second");
+    expect(git("log", "-1", "--format=%an <%ae>").trim()).toBe("Ada <elefante@localhost>");
+    git("config", "--global", "user.email", "ada@example.com");
+    await add("Third");
+    expect(git("log", "-1", "--format=%an <%ae>").trim()).toBe("Ada <ada@example.com>");
+  });
+
+  it("completes what an earlier version left unfinished", async () => {
+    // v0.1.9 stopped here when there was no Git identity
+    execFileSync("git", ["clone", "-q", remote, box.vault], { env: box.env, stdio: "pipe" });
+    mkdirSync(join(box.vault, "memories/user"), { recursive: true });
+    writeFileSync(join(box.vault, "memories/user/.gitkeep"), "");
+    git("add", ".");
+
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stdout: expect.stringContaining("The vault is ready") });
+    expect(sent()).toContain(".elefante/config.yaml");
+    expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("can be run again, and adds sync to a local vault", async () => {
+    expect(await box.run("init")).toMatchObject({ code: 0, stdout: expect.stringContaining("Vault created") });
+    await add("Local");
+    rmSync(join(box.vault, "memories/project"), { recursive: true });
+    expect(await box.run("init")).toMatchObject({ code: 0, stdout: expect.stringContaining("The vault is ready") });
+    expect(existsSync(join(box.vault, "memories/project"))).toBe(true);
+
+    for (const url of [remote, remote, remote.replace(".git", ""), "remote.git"]) {
+      expect(await box.run("init", url)).toMatchObject({ code: 0, stderr: "" });
+    }
+    expect(sent()).toMatch(/memories\/user\/mem_/);
+    const other = join(box.root, "other.git");
+    expect(await box.run("init", other)).toMatchObject({ code: 1, stderr: expect.stringContaining("already syncs with") });
+    expect(git("remote", "get-url", "origin").trim()).toBe(remote);
+  });
+
+  it("joins the branch that the repository uses", async () => {
+    const work = join(box.root, "work");
+    execFileSync("git", ["clone", "-q", remote, work], { env: box.env, stdio: "pipe" });
+    const inWork = (...args: string[]) => execFileSync("git", args, { cwd: work, env: box.env, stdio: "pipe" });
+    inWork("checkout", "-q", "-b", "trunk");
+    inWork("commit", "-q", "--allow-empty", "-m", "start");
+    inWork("push", "-q", "origin", "trunk");
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/trunk"], { cwd: remote, env: box.env });
+
+    await box.run("init");
+    expect(await box.run("init", remote)).toMatchObject({ code: 0 });
+    expect(git("branch", "--show-current").trim()).toBe("trunk");
+  });
+
+  it("explains a wrong address and leaves nothing behind", async () => {
+    const wrong = join(box.root, "nothing.git");
+    for (const vaultExists of [false, true]) {
+      if (vaultExists) await box.run("init");
+      const result = await box.run("init", wrong);
+      expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining("doesn't exist, or you don't have access") });
+      expect(result.stderr).not.toMatch(/Command failed|\n\s+at /);
+      expect(readdirSync(box.root).filter((name) => /^\.?vault/.test(name))).toEqual(vaultExists ? ["vault"] : []);
+      expect(existsSync(join(box.vault, ".git"))).toBe(false);
+    }
+    expect(await box.run("init", remote)).toMatchObject({ code: 0 });
+  });
+
+  it.each([
+    ["Host key verification failed.", "has never connected"],
+    ["git@example.com: Permission denied (publickey).", "didn't accept your SSH key"],
+    ["ssh: Could not resolve hostname example.com: nodename nor servname provided", "can't be reached"],
+  ])("explains %j", async (message, advice) => {
+    const ssh = join(box.root, "ssh");
+    writeFileSync(ssh, `#!/bin/sh\necho '${message}' >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    box.env.GIT_SSH = ssh;
+    const { code, stderr } = await box.run("init", "git@example.com:me/vault.git");
+    expect(code).toBe(1);
+    expect(stderr).toContain(advice);
+    expect(stderr).toContain(message.split(" (")[0].slice(0, 20));
+  });
+
+  it("never shows a password from the address", async () => {
+    const { stderr } = await box.run("init", "http://me:hunter2@127.0.0.1:9/vault.git");
+    expect(stderr).toContain("can't be reached");
+    expect(stderr).not.toContain("hunter2");
+  });
+
+  it("explains that Git is missing", async () => {
+    box.env.PATH = join(box.root, "empty");
+    expect(await box.run("init", remote)).toMatchObject({ code: 1, stderr: expect.stringContaining("Git is not installed") });
+    expect(await box.run("init")).toMatchObject({ code: 0 });
+  });
+});
+
+describe("broken settings", () => {
+  const config = (text: string) => writeFileSync(join(box.vault, ".elefante/config.yaml"), text);
+
+  it("are reported with the file's name, and don't stop reading", async () => {
+    await box.run("init");
+    await add("Kept");
+    config("sync: [");
+    expect(await add("Lost")).toMatchObject({ code: 1, stderr: expect.stringMatching(/\.elefante\/config\.yaml can't be read: .*Fix it, or delete it/) });
+    expect((await box.run("list")).stdout).toMatch(/Kept[^]*\n1 memories/);
+    const server = box.start("mcp");
+    const result = finished(server);
+    server.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } } })}\n`);
+    expect(await result).toMatchObject({ code: 0, stdout: expect.stringContaining("Kept") });
+  });
+});

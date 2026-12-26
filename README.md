@@ -1,100 +1,89 @@
 # Elefante
 
-An open, local-first memory protocol for MCP agents: portable, inspectable, and human-editable.
+**Teach one agent, and they all know.** Tell Claude Code how you like your emails, and Codex and Pi know it too.
+
+Your agents' memory is a folder of Markdown files on your computer. You can read it, edit it and take it with you. No account, no server, no database to run.
+
+## Quick start
+
+You need [Node.js](https://nodejs.org) 22.13 or later, on macOS or Linux ([Windows](#other-agents-and-windows) takes one more step).
+
+```bash
+npx -y elefante-mcp@latest setup
+```
 
 ```
-Your agent's memory is a folder you own.
-Every memory is a Markdown file you can read.
-Every change is logged. Add Git to sync devices and keep a full history.
-Any MCP agent can connect to it.
+✓ Vault created in ~/.elefante/vault
+
+Found Claude Code, Codex and Pi. Connecting adds Elefante to these files:
+  Claude Code  ~/.claude.json
+  Codex        ~/.codex/config.toml
+  Pi           ~/.pi/agent/mcp.json
+
+Connect Claude Code, Codex and Pi? [Y/n/choose]
+✓ Claude Code connected
+✓ Codex connected
+✓ Pi connected
+✓ Checked: a test memory saved for one is found by all 3
 ```
 
----
+Start a new session in your agents and try it:
 
-## Why
+1. Tell Claude Code: *"Remember that I prefer short emails."*
+2. Ask Codex: *"How do I like my emails?"*
 
-Every AI agent has its own memory system. Claude's works only with Claude. ChatGPT's works only with ChatGPT. They're all opaque, vendor-locked, and non-portable.
+That's all. If something doesn't work, `npx elefante-mcp doctor` says what and how to fix it.
 
-Elefante takes a different approach. Instead of optimizing for retrieval quality, it optimizes for **ownership**, **auditability**, and **portability** — the things that matter when memory is a first-class asset, not a hidden implementation detail.
+## What setup does
 
-| Question | Answer |
+- **Creates your vault** in `~/.elefante/vault`, or uses the one that is there.
+- **Connects the agents it finds,** after you agree. It keeps a copy of each settings file in `~/.elefante/backups` first.
+- **Offers to let Claude Code use Elefante without asking each time.** Deleting a memory still asks.
+- **Offers to copy the memories Claude Code already has,** so your other agents get them too. The originals stay.
+- **Installs a copy for your agents** in `~/.elefante/app`, so they start fast, also without internet.
+
+Run the same command again to **update**, or to connect an agent you installed later. In a script, use `setup --yes`, with `--allow-tools` and `--import` for the two offers.
+
+To **remove** Elefante from your agents, run `npx elefante-mcp disconnect`. Your memories stay. To delete everything, delete `~/.elefante` after that.
+
+## Everyday use
+
+You mostly just talk to your agents. They see your most important memories when a session starts, search for the rest, and save what you ask them to remember.
+
+| You want to | Do this |
 |---|---|
-| Who owns my agent's memory? | You do. It's a folder of files. |
-| What does my agent know about me? | `cat memories/user/*.md` |
-| What changed? | `elefante log`, or `git log` if you sync with Git |
-| How do I use it across Claude, Codex, and Cursor? | Point them at the same MCP server. |
-| How do I back it up? | Copy the folder, or sync it with a private Git repo. |
-| How do I undo a bad memory? | `elefante delete`, or `git revert` |
+| See and edit your memories in the browser | `npx elefante-mcp serve` |
+| Read them as files | Open `~/.elefante/vault/memories` in any editor |
+| Find one | `npx elefante-mcp search "emails"` |
+| See what changed | `npx elefante-mcp log` |
+| Copy Claude Code's own memories | `npx elefante-mcp import --from claude` (add `--dry-run` to look first) |
 
-## Quick Start
+If you use the terminal often, `npm install -g elefante-mcp` gives you the shorter command `elefante`.
 
-```bash
-# Install (needs Node.js 22.13 or later)
-npm install -g elefante-mcp
+## Agents
 
-# Create a vault on this computer
-elefante init
+| Agent | How to connect it |
+|---|---|
+| Claude Code | `npx elefante-mcp connect claude` |
+| Codex (terminal, desktop app and editor extension share their settings) | `npx elefante-mcp connect codex` |
+| Pi | `npx elefante-mcp connect pi` |
+| Any other agent that supports MCP | `npx elefante-mcp connect --print`, then paste |
 
-# To sync it between devices, now or later, use an empty private Git repo
-# elefante init git@github.com:yourname/my-memory.git
+`setup` does the first three for you. It needs each agent's own command (`claude`, `codex`, `pi`) in your terminal.
 
-# Add your first memory
-elefante add \
-  --name "TypeScript strict mode" \
-  --type user \
-  --body "Always enable strict: true in tsconfig.json"
+### Other agents, and Windows
 
-# Search
-elefante search "typescript"
+Cursor, VS Code, OpenCode, Claude Desktop and others work too. `connect --print` shows what to add to their MCP settings. The names around it can differ: VS Code, for example, has `servers` in place of `mcpServers`.
 
-# Check status
-elefante status
-```
+On Windows, `setup` creates the vault and shows these settings, but doesn't connect agents yet. Windows has not been tested.
 
-## Connect to Your Agent
+## Memories know their project
 
-**From the terminal** (before starting Claude Code):
+Elefante sees which project you are in, and keeps its memories apart from those of others. There is nothing to configure.
 
-```bash
-claude mcp add --scope user elefante -- npx -y elefante-mcp mcp
-```
+### How it works
 
-**From inside Claude Code** (during a session):
-
-```
-/mcp add --scope user elefante -- npx -y elefante-mcp mcp
-```
-
-**Or manually** — add to your MCP config (`~/.claude.json`, `.cursor/mcp.json`, etc.):
-
-```json
-{
-  "mcpServers": {
-    "elefante": {
-      "command": "npx",
-      "args": ["-y", "elefante-mcp", "mcp"]
-    }
-  }
-}
-```
-
-**Cursor / VS Code / Codex** — same config. Any agent that speaks MCP can read and write to the same vault.
-
-Once connected, your agent gets 7 tools: `memory_write`, `memory_read`, `memory_search`, `memory_list`, `memory_update`, `memory_delete`, `memory_sync`.
-
-### Auto-Discovery
-
-Elefante injects your top memories directly into the agent's system prompt at startup via MCP `instructions`. The agent sees your preferences, feedback, and project context **without needing to search first**.
-
-No `CLAUDE.md` hacks. No "search my elefante memory" prompts. It just works.
-
-## Project-Aware Memory
-
-Elefante auto-detects which project you're in and scopes memories accordingly. No configuration needed.
-
-### How It Works
-
-When the MCP server starts, it reads the git remote from your working directory:
+When a session starts, Elefante reads the Git remote of the folder you are in:
 
 ```
 ~/Projects/acme-api/   →  git remote = github.com:you/acme-api.git
@@ -106,33 +95,33 @@ When the MCP server starts, it reads the git remote from your working directory:
                        →  different project, different memories
 ```
 
-### What Gets Scoped
+### What belongs to a project
 
 | You say | What happens |
 |---|---|
 | "Remember this project uses Postgres 16" | Stored with `profile: you/acme-api` (project-scoped) |
-| "Remember I prefer Bun over npm" | Agent stores with `profile: global` → `null` (applies everywhere) |
+| "Remember I prefer Bun over npm" | Stored with `profile: global` (applies everywhere) |
 | "Remember the staging URL is staging.acme.io" | Stored with `profile: you/acme-api` (project-scoped) |
 
 The agent decides based on context. User preferences and behavioral feedback are typically global. Project details and references are typically scoped.
 
-### What You See When You Search
+### What a search finds
 
 ```
 Working in acme-api:
   ✓ "Uses Postgres 16"              (profile: you/acme-api)
-  ✓ "Prefers Bun over npm"          (profile: null — global)
+  ✓ "Prefers Bun over npm"          (global)
   ✗ "Uses SQLite"                   (profile: you/my-cli — different project)
 
 Working in my-cli:
   ✓ "Uses SQLite"                   (profile: you/my-cli)
-  ✓ "Prefers Bun over npm"          (profile: null — global)
+  ✓ "Prefers Bun over npm"          (global)
   ✗ "Uses Postgres 16"             (profile: you/acme-api — different project)
 ```
 
 Global memories always show up. Project memories only show up in their project.
 
-### Escape Hatches
+### Choosing another project
 
 | Profile value | Meaning |
 |---|---|
@@ -141,7 +130,7 @@ Global memories always show up. Project memories only show up in their project.
 | `"all"` | Search/list across every project |
 | `"owner/other-repo"` | Explicitly target a different project |
 
-## What a Memory Looks Like
+## What a memory looks like
 
 Every memory is a Markdown file with YAML frontmatter. You can open it in any editor.
 
@@ -168,9 +157,37 @@ the mock didn't reflect actual schema constraints.
 instead of jest mocks.
 ```
 
-## What a Git Log Looks Like
+### Types
 
-If you sync with Git, every change is a commit:
+Four types. Intentionally constrained — a small taxonomy forces good classification.
+
+| Type | What to store | Typically scoped to |
+|---|---|---|
+| `user` | Facts about you — role, preferences, expertise | Global |
+| `feedback` | Agent behavior guidance — corrections, confirmations | Global |
+| `project` | Active work context — goals, deadlines, decisions | Project |
+| `reference` | External pointers — URLs, dashboards, tools | Project |
+
+## Sync between devices
+
+This is optional. Elefante syncs through a private Git repository of yours:
+
+1. Create an empty **private** repository, on GitHub for example.
+2. On each device, run:
+
+```bash
+npx elefante-mcp init git@github.com:you/my-memory.git
+```
+
+The memories you already have are kept, and sent there. From then on, every change is saved and sent by itself.
+
+Elefante uses the Git credentials you already have: SSH keys, macOS Keychain or a credential helper. If `git clone` works for your repository, Elefante does too. With the GitHub CLI, `gh auth login` followed by `gh auth setup-git` is enough.
+
+Devices that share a vault should use the same version, so update them together.
+
+### Your history
+
+Every change is a commit:
 
 ```
 $ git log --oneline
@@ -183,7 +200,7 @@ a1c9f2b update: REST to GraphQL migration deadline
 
 Every write is `remember:`. Every update is `update:`. Every delete is `forget:`. Your memory has a clean, auditable history.
 
-## Vault Structure
+## Where everything is
 
 ```
 ~/.elefante/vault/
@@ -202,32 +219,19 @@ Every write is `remember:`. Every update is `update:`. Every delete is `forget:`
     └── *.yaml                   # Named scopes for partitioning
 ```
 
-The search index, access counts and change log stay on each computer, in `~/.elefante/state/`. They are never synced. The index is rebuilt from your files if you delete it. The change log isn't, so back it up with `elefante log --json > backup.jsonl`. It also holds the text of deleted memories.
+The search index, access counts and change log stay on each computer, in `~/.elefante/state/`. They are never synced. The copy that agents start is in `~/.elefante/app/`. The index is rebuilt from your files if you delete it. The change log isn't, so back it up with `elefante log --json > backup.jsonl`. It also holds the text of deleted memories.
 
 ### Upgrading from v0.1
 
 Update Elefante on **every device** that shares the vault, then run `elefante sync` on each. The first sync removes the old `index/` files from the vault. If v0.1 left the vault stuck after a conflict in those files, it repairs that too.
 
-## Memory Types
-
-Four types. Intentionally constrained — a small taxonomy forces good classification.
-
-| Type | What to store | Typically scoped to |
-|---|---|---|
-| `user` | Facts about you — role, preferences, expertise | Global |
-| `feedback` | Agent behavior guidance — corrections, confirmations | Global |
-| `project` | Active work context — goals, deadlines, decisions | Project |
-| `reference` | External pointers — URLs, dashboards, tools | Project |
-
-## Authentication
-
-A local vault needs no account. For sync, Elefante doesn't reinvent auth. It uses whatever Git credentials you already have: SSH keys, macOS Keychain or a credential helper.
-
-If `git clone` works for your repository, Elefante does too. With the GitHub CLI, `gh auth login` followed by `gh auth setup-git` is enough.
-
-## CLI Reference
+## All commands
 
 ```
+elefante setup                 Create a vault and connect your agents. Run it again to update
+elefante connect [agent...]    Connect agents, or show the settings for others with --print
+elefante disconnect [agent...] Remove Elefante from agents. Your memories stay
+elefante doctor                Check the vault, sync and your agents
 elefante init [repo-url]       Create a vault, or sync it with a Git repo. Safe to run again
 elefante status                Vault status, sync state, memory count
 elefante list [--type TYPE]    List memories with filters
@@ -243,26 +247,26 @@ elefante serve                 Open the web dashboard
 elefante mcp                   Start MCP stdio server
 ```
 
-## How It Compares
+## How it compares
 
-Elefante doesn't compete on retrieval quality. It competes on ownership.
+Elefante doesn't try to have the smartest search. It makes memory something you own, that every agent can use.
 
-| | Elefante | Claude/ChatGPT Memory | Mem0 / Zep |
+| | Elefante | Built into one agent (Claude Code, ChatGPT) | Memory platforms (Mem0, Graphiti) |
 |---|---|---|---|
-| **You own the data** | Files on your computer | Vendor-controlled | Self-hosted or SaaS |
-| **Human-readable** | Markdown files | No | No |
-| **Version history** | Local change log, plus Git if you want it | No | No |
-| **Agent-agnostic** | Any MCP agent | Single vendor | Yes |
-| **Zero infrastructure** | A folder + local process | N/A (managed) | Server + database |
-| **Offline access** | Always | No | No |
-| **Auto project scoping** | Detects git remote | Per-conversation | Manual |
-| **Semantic search** | Not yet (planned) | Yes | Yes |
+| **Works across agents** | Any that supports MCP | No, each has its own | Yes |
+| **Where it is** | Markdown files on your computer | Claude Code: Markdown files on your computer. ChatGPT: their servers | A database, yours or theirs |
+| **What you run** | Nothing. Agents start it | Nothing | A database and usually a language model, or their cloud |
+| **History of changes** | Yes, and Git if you want it | No | Depends on the product |
+| **Knows your project** | Yes, from its Git remote | Claude Code: yes | You set it up |
+| **Search by meaning** | Not yet, by words only | Depends on the product | Yes |
 
-> **"Why not Obsidian + MCP plugin?"** — Obsidian is a tool for humans that agents can access. Elefante is a tool for agents that humans can access. Same data format (Markdown), different design center.
+[Basic Memory](https://github.com/basicmachines-co/basic-memory) also keeps Markdown files that agents reach through MCP. It is made for growing a knowledge base of linked notes, and searches by meaning. Elefante is made for short facts about you and your projects, which agents get when they start.
+
+*Last checked in December 2026.*
 
 ## Protocol
 
-The full protocol specification — memory model, vault structure, MCP interface, concurrency model, indexing, security considerations — is in [`PROTOCOL.md`](PROTOCOL.md).
+The full specification is in [`PROTOCOL.md`](PROTOCOL.md): memory model, vault structure, MCP tools, sync, indexing and security.
 
 ## License
 

@@ -16,15 +16,7 @@ vi.mock("../../src/vault.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../src/vault.js")>();
   return {
     ...original,
-    pull: vi.fn().mockResolvedValue({ status: "ok", message: "mocked" }),
-    push: vi.fn().mockResolvedValue(undefined),
-    fetch: vi.fn().mockResolvedValue(undefined),
-    isAhead: vi.fn().mockResolvedValue(false),
-    isBehind: vi.fn().mockResolvedValue(false),
-    pullBeforeWrite: vi.fn().mockResolvedValue(undefined),
-    syncOnce: vi.fn().mockResolvedValue(undefined),
     getConfig: vi.fn().mockReturnValue({
-      index: { auto_rebuild: true },
       memory: { max_body_length: 10000 },
       sync: { commit_strategy: "immediate", batch_window_ms: 5000, push_strategy: "async", poll_interval_s: 60 },
     }),
@@ -46,7 +38,7 @@ import { z } from "zod";
 
 import { MEMORY_TYPES } from "../../src/types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "../../src/memory.js";
-import { search, listMemories, invalidateCache } from "../../src/indexer.js";
+import { search, listMemories } from "../../src/indexer.js";
 import { buildContext } from "../../src/context.js";
 
 // --- Helpers ---
@@ -326,7 +318,6 @@ describe("MCP server integration", () => {
     const vault = await createTempVault();
     mockVaultDir.value = vault.dir;
     vaultCleanup = vault.cleanup;
-    invalidateCache();
 
     const harness = await createMcpTestHarness();
     client = harness.client;

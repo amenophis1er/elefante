@@ -262,7 +262,7 @@ export default function App() {
       setConfirmDel(null);
       loadMemories();
       loadStatus();
-      showToast("Forgotten — preserved in git history");
+      showToast("Forgotten — kept in this computer's change log");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete");
       setConfirmDel(null);

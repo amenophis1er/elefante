@@ -1,11 +1,11 @@
 # Elefante
 
-The open, Git-native memory protocol for MCP agents: portable, inspectable, versioned, and human-editable.
+An open, local-first memory protocol for MCP agents: portable, inspectable, and human-editable.
 
 ```
-Your agent's memory is a Git repo you own.
+Your agent's memory is a folder you own.
 Every memory is a Markdown file you can read.
-Every change is a commit you can audit.
+Every change is logged. Add Git to sync devices and keep a full history.
 Any MCP agent can connect to it.
 ```
 
@@ -19,21 +19,24 @@ Elefante takes a different approach. Instead of optimizing for retrieval quality
 
 | Question | Answer |
 |---|---|
-| Who owns my agent's memory? | You do. It's a Git repo. |
+| Who owns my agent's memory? | You do. It's a folder of files. |
 | What does my agent know about me? | `cat memories/user/*.md` |
-| What changed since last week? | `git log --since="1 week ago"` |
+| What changed? | `elefante log`, or `git log` if you sync with Git |
 | How do I use it across Claude, Codex, and Cursor? | Point them at the same MCP server. |
-| How do I back it up? | Every clone is a full backup. |
-| How do I undo a bad memory? | `git revert` |
+| How do I back it up? | Copy the folder, or sync it with a private Git repo. |
+| How do I undo a bad memory? | `elefante delete`, or `git revert` |
 
 ## Quick Start
 
 ```bash
-# Install
+# Install (needs Node.js 22.13 or later)
 npm install -g elefante-mcp
 
-# Initialize vault (uses a private GitHub repo as storage)
-elefante init git@github.com:yourname/my-memory.git
+# Create a vault on this computer
+elefante init
+
+# Or sync it between devices through a private Git repo
+# elefante init git@github.com:yourname/my-memory.git
 
 # Add your first memory
 elefante add \
@@ -167,6 +170,8 @@ instead of jest mocks.
 
 ## What a Git Log Looks Like
 
+If you sync with Git, every change is a commit:
+
 ```
 $ git log --oneline
 f4a2c1e remember: No database mocking in tests
@@ -193,12 +198,15 @@ Every write is `remember:`. Every update is `update:`. Every delete is `forget:`
 │   │   └── mem_*.md
 │   └── reference/               # External resource pointers
 │       └── mem_*.md
-├── profiles/
-│   └── *.yaml                   # Named scopes for partitioning
-└── index/
-    ├── manifest.json            # All memory metadata (generated)
-    └── search.json              # Search index (generated)
+└── profiles/
+    └── *.yaml                   # Named scopes for partitioning
 ```
+
+The search index, access counts and change log stay on each computer, in `~/.elefante/state/`. They are never synced. The index is rebuilt from your files if you delete it. The change log isn't, so back it up with `elefante log --json > backup.jsonl`. It also holds the text of deleted memories.
+
+### Upgrading from v0.1
+
+Update Elefante on **every device** that shares the vault, then run `elefante sync` on each. The first sync removes the old `index/` files from the vault. If v0.1 left the vault stuck after a conflict in those files, it repairs that too.
 
 ## Memory Types
 
@@ -213,7 +221,7 @@ Four types. Intentionally constrained — a small taxonomy forces good classific
 
 ## Authentication
 
-Elefante doesn't reinvent auth. It uses whatever Git credentials you already have.
+A local vault needs no account. For sync, Elefante doesn't reinvent auth. It uses whatever Git credentials you already have.
 
 **Resolution order:**
 1. Local git credentials (SSH keys, macOS Keychain, credential helpers)
@@ -226,7 +234,7 @@ If `git` or `gh` is authenticated, Elefante works with zero config.
 ## CLI Reference
 
 ```
-elefante init <repo-url>       Clone vault repo to ~/.elefante/vault/
+elefante init [repo-url]       Create a vault, or clone one to sync with
 elefante status                Vault status, sync state, memory count
 elefante list [--type TYPE]    List memories with filters
 elefante search <query>        Search by keyword
@@ -234,7 +242,8 @@ elefante read <id>             Read a specific memory
 elefante add                   Create a memory
 elefante delete <id>           Delete a memory
 elefante sync                  Pull and push changes
-elefante reindex               Rebuild search index
+elefante reindex               Rebuild the local search index
+elefante log [id] [--json]     Show or back up the changes made on this computer
 elefante mcp                   Start MCP stdio server
 ```
 
@@ -244,16 +253,16 @@ Elefante doesn't compete on retrieval quality. It competes on ownership.
 
 | | Elefante | Claude/ChatGPT Memory | Mem0 / Zep |
 |---|---|---|---|
-| **You own the data** | Git repo you control | Vendor-controlled | Self-hosted or SaaS |
+| **You own the data** | Files on your computer | Vendor-controlled | Self-hosted or SaaS |
 | **Human-readable** | Markdown files | No | No |
-| **Version history** | Git log for free | No | No |
+| **Version history** | Local change log, plus Git if you want it | No | No |
 | **Agent-agnostic** | Any MCP agent | Single vendor | Yes |
-| **Zero infrastructure** | Git + local process | N/A (managed) | Server + database |
-| **Offline access** | Local clone | No | No |
+| **Zero infrastructure** | A folder + local process | N/A (managed) | Server + database |
+| **Offline access** | Always | No | No |
 | **Auto project scoping** | Detects git remote | Per-conversation | Manual |
 | **Semantic search** | Not yet (planned) | Yes | Yes |
 
-> **"Why not Obsidian + MCP plugin?"** — Obsidian is a tool for humans that agents can access. Elefante is a tool for agents that humans can access. Same data format (Markdown + Git), different design center.
+> **"Why not Obsidian + MCP plugin?"** — Obsidian is a tool for humans that agents can access. Elefante is a tool for agents that humans can access. Same data format (Markdown), different design center.
 
 ## Protocol
 

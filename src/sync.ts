@@ -1,0 +1,426 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseFrontmatter } from "./frontmatter.js";
+import { keepAccess } from "./local-state.js";
+import type { SyncResult } from "./types.js";
+import {
+  commit,
+  findGitProblem,
+  getConfig,
+  getGitStatus,
+  git,
+  gitPaths,
+  gitSucceeds,
+  isRebasing,
+  readVaultFile,
+  usesGit,
+  vaultFileExists,
+  type GitStatus,
+} from "./vault.js";
+
+// Every function here works on a vault without Git too, where there is nothing to do.
+
+// --- Lock ---
+
+let lastInLine: Promise<unknown> = Promise.resolve();
+
+/** One Git operation at a time in this process: a sync must not run in the middle of a save. */
+function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  const result = lastInLine.then(fn);
+  lastInLine = result.catch(() => {});
+  return result;
+}
+
+// --- Leftovers of v0.1, which kept its index and access counters in the vault ---
+
+const GENERATED_FILES = ["index/manifest.json", "index/search.json", "index/.gitkeep"];
+
+async function removeGeneratedIndex(): Promise<void> {
+  const tracked = await gitPaths(["ls-files", "-z", "--", ...GENERATED_FILES]);
+  if (tracked.length === 0) return;
+  await git(["rm", "-q", "-f", "--", ...tracked]);
+  await git(["commit", "-m", "Remove the generated index from the vault", "--", ...tracked]);
+}
+
+interface FileContent {
+  /** Everything but the access counters, to compare two versions of a memory. */
+  essence: string;
+  access_count: number;
+  last_accessed_at: string | null;
+}
+
+function readContent(text: string): FileContent | null {
+  try {
+    const { data, body } = parseFrontmatter(text);
+    const { access_count, last_accessed_at, ...rest } = data;
+    const fields = Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1));
+    return {
+      essence: JSON.stringify([fields, body.trim()]),
+      access_count: Number(access_count) || 0,
+      last_accessed_at: last_accessed_at ? String(last_accessed_at) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function memoryId(path: string): string | null {
+  return /^memories\/[^/]+\/(mem_[^/]+)\.md$/.exec(path)?.[1] ?? null;
+}
+
+/** v0.1 changed the counters inside memory files on every search, and often never committed them. */
+async function undoCounterChanges(status: GitStatus): Promise<void> {
+  for (const path of status.changed) {
+    const id = memoryId(path);
+    if (!id || !vaultFileExists(path)) continue;
+    const changed = readContent(readVaultFile(path));
+    const saved = readContent(await git(["show", `:${path}`]).catch(() => ""));
+    if (!changed || !saved || changed.essence !== saved.essence) continue;
+    if (changed.access_count <= saved.access_count) continue; // v0.1 only counted up
+    keepAccess(id, changed);
+    await git(["checkout", "-q", "--", path]);
+  }
+}
+
+// --- Pull ---
+
+/** Commits files edited by hand: they are part of the vault, and Git won't rebase around them. */
+async function commitManualEdits(status: GitStatus): Promise<void> {
+  const added = status.untracked.filter(
+    (path) => /^(memories|profiles|\.elefante)\/(.*\.md|.*\.ya?ml|(.*\/)?\.gitkeep)$/.test(path) && vaultFileExists(path)
+  );
+  if (status.changed.length + added.length === 0) return;
+  await git(["add", "-u"]);
+  // In parts, because the system limits how long a command can be
+  for (let i = 0; i < added.length; i += 1000) await git(["add", "--", ...added.slice(i, i + 1000)]);
+  if (await gitSucceeds(["diff", "--cached", "--quiet"])) return;
+  await git(["commit", "-q", "-m", "edit: changes made outside Elefante"]);
+}
+
+/** The versions in a conflict: 1 = common ancestor, 2 = the remote's, 3 = this device's. */
+async function readStages(path: string): Promise<(string | null)[]> {
+  const entries = await gitPaths(["ls-files", "--unmerged", "-z", "--", path]);
+  return Promise.all(
+    [1, 2, 3].map((stage) => {
+      const entry = entries.map((e) => e.split(/[ \t]/)).find((fields) => fields[2] === String(stage));
+      // Only a missing stage means "deleted". A failure to read one must stop everything.
+      return entry ? git(["cat-file", "blob", entry[1]]) : null;
+    })
+  );
+}
+
+/** What Git writes to a conflicted file, apart from the labels on the markers. */
+async function mergedText(stages: (string | null)[]): Promise<string> {
+  const [base, remote, local] = stages;
+  // Deleted on one side: there is nothing to mix, so Git leaves the other version as it was
+  if (remote === null || local === null) return (remote ?? local)!;
+
+  const dir = mkdtempSync(join(tmpdir(), "elefante-merge-"));
+  try {
+    const paths = [remote, base ?? "", local].map((text, i) => {
+      const path = join(dir, String(i));
+      writeFileSync(path, text);
+      return path;
+    });
+    return await git(["merge-file", "-p", ...paths]).catch((err: { code?: unknown; stdout?: string }) => {
+      // The exit code is the number of conflicts, or 255 for a failure
+      if (typeof err.code === "number" && err.code < 128) return err.stdout ?? "";
+      throw err;
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Whether someone has started to resolve the conflict by hand. */
+async function isEdited(path: string, stages: (string | null)[]): Promise<boolean> {
+  if (!vaultFileExists(path)) return true;
+  const normalize = (text: string) => text.replace(/\r\n/g, "\n").replace(/^(<{7}|\|{7}|>{7}) .*$/gm, "$1");
+  return normalize(readVaultFile(path)) !== normalize(await mergedText(stages));
+}
+
+/**
+ * Settles a conflict that isn't about what a memory says: the generated index, or versions
+ * that differ only in access counters. Returns false when a person has to decide, or when
+ * `mayBeEdited` and a person has already begun to.
+ */
+async function resolveConflict(path: string, mayBeEdited: boolean): Promise<boolean> {
+  if (GENERATED_FILES.includes(path)) {
+    await git(["rm", "-q", "-f", "--", path]);
+    return true;
+  }
+  if (!memoryId(path)) return false;
+
+  const stages = await readStages(path);
+  if (mayBeEdited && (await isEdited(path, stages))) return false;
+  const [base, remote, local] = stages;
+  const essence = (text: string | null) => (text === null ? "deleted" : (readContent(text)?.essence ?? text));
+
+  let keep: "--ours" | "--theirs";
+  if (essence(local) === essence(remote) || essence(local) === essence(base)) keep = "--ours";
+  else if (essence(remote) === essence(base)) keep = "--theirs";
+  else return false;
+
+  if ((keep === "--ours" ? remote : local) === null) {
+    await git(["rm", "-q", "-f", "--", path]);
+  } else {
+    await git(["checkout", "-q", keep, "--", path]);
+    await git(["add", "--", path]);
+  }
+  return true;
+}
+
+/**
+ * Carries a stopped rebase through to the end. Returns the files that need a person, if any.
+ * A rebase that was `leftOpen` may hold someone's work, but only where it stopped.
+ */
+async function finishRebase(leftOpen: boolean): Promise<string[]> {
+  for (let mayBeEdited = leftOpen; isRebasing(); mayBeEdited = false) {
+    const conflicts: string[] = [];
+    for (const path of (await getGitStatus()).conflicts) {
+      if (!(await resolveConflict(path, mayBeEdited))) conflicts.push(path);
+    }
+    if (conflicts.length > 0) return conflicts;
+
+    const before = await git(["rev-parse", "HEAD"]);
+    const step = await git(["rebase", "--continue"]).then(() => null, (err: unknown) => err);
+    if (step === null) continue;
+    // It also fails when the next commit conflicts, which the next round looks at
+    if ((await getGitStatus()).conflicts.length === 0 && before === (await git(["rev-parse", "HEAD"]))) throw step;
+  }
+  return [];
+}
+
+function messageOf(err: unknown): string {
+  const stderr = (err as { stderr?: string }).stderr?.trim();
+  return stderr || (err instanceof Error ? err.message : String(err));
+}
+
+const HOW_TO_RESOLVE =
+  "To fix it, open the vault folder in a terminal, run `git pull --rebase`, edit the files, " +
+  "then run `git add` on them and `git rebase --continue`.";
+
+async function findRemote(branch: string): Promise<string | null> {
+  const remotes = (await git(["remote"])).split("\n").filter(Boolean);
+  if (remotes.length <= 1) return remotes[0] ?? null;
+  const configured = await git(["config", `branch.${branch}.remote`]).then((out) => out.trim(), () => "");
+  if (remotes.includes(configured)) return configured;
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
+/**
+ * Brings in the remote's changes. "offline" leaves the vault usable; "conflict" and "error"
+ * mean that saving would only add to the problem.
+ */
+async function pullNow(): Promise<SyncResult> {
+  if (!usesGit()) return { status: "ok", message: "This vault is only on this computer" };
+  try {
+    let status = await getGitStatus();
+    if (isRebasing()) {
+      // v0.1 could leave the vault like this, and then kept committing on top of it
+      await undoCounterChanges(status);
+      const conflicts = await finishRebase(true);
+      if (conflicts.length > 0) {
+        return {
+          status: "conflict",
+          message:
+            `A Git rebase was left unfinished in the vault, with conflicts in ${conflicts.join(", ")}. ` +
+            "Edit these files, then run `git add` on them and `git rebase --continue` in the vault folder.",
+        };
+      }
+      status = await getGitStatus();
+    }
+    const problem = findGitProblem(status);
+    if (problem || status.branch === null) return { status: "error", message: `The vault can't sync: ${problem}` };
+
+    if (status.changed.length > 0) {
+      await undoCounterChanges(status);
+      status = await getGitStatus();
+    }
+    if (status.hasCommits) await removeGeneratedIndex();
+    await commitManualEdits(status);
+
+    const remote = await findRemote(status.branch!);
+    if (!remote) return { status: "ok", message: "No Git remote is set up, so there is nothing to sync with" };
+    try {
+      await git(["fetch", "-q", remote]);
+    } catch (err) {
+      return { status: "offline", message: messageOf(err) };
+    }
+    status = await getGitStatus();
+    if (status.behind === null) {
+      // The remote was added by hand, so Git wasn't told that this branch belongs to one there
+      const upstream = `${remote}/${status.branch}`;
+      if (await gitSucceeds(["rev-parse", "--verify", "-q", `refs/remotes/${upstream}`])) {
+        await git(["branch", "-q", `--set-upstream-to=${upstream}`]);
+        status = await getGitStatus();
+      }
+    }
+    if (!status.behind) {
+      return { status: "ok", message: "Already up to date" };
+    }
+
+    try {
+      await git(["rebase", "-q", "@{u}"]);
+    } catch (err) {
+      if (!isRebasing()) return { status: "error", message: messageOf(err) };
+      let conflicts: string[];
+      try {
+        conflicts = await finishRebase(false);
+      } catch (finishErr) {
+        await git(["rebase", "--abort"]);
+        return { status: "error", message: messageOf(finishErr) };
+      }
+      if (conflicts.length > 0) {
+        await git(["rebase", "--abort"]);
+        return {
+          status: "conflict",
+          message: `Changed both here and on another device: ${conflicts.join(", ")}. ${HOW_TO_RESOLVE}`,
+        };
+      }
+    }
+    await removeGeneratedIndex(); // a device still on v0.1 may have added it again
+    return { status: "ok", message: "Pulled latest changes" };
+  } catch (err) {
+    return { status: "error", message: messageOf(err) };
+  }
+}
+
+// --- Push ---
+
+async function pushNow(): Promise<void> {
+  if (!usesGit()) return;
+  const { branch, ahead } = await getGitStatus();
+  if (branch === null || ahead === 0) return;
+  const remote = await findRemote(branch);
+  if (!remote) return;
+  await git(ahead === null ? ["push", "-q", "-u", remote, "HEAD"] : ["push", "-q"]);
+}
+
+async function syncNow(): Promise<SyncResult> {
+  let result = await pullNow();
+  if (result.status !== "ok") return result;
+  try {
+    await pushNow();
+  } catch {
+    // Another device may have pushed in between
+    result = await pullNow();
+    if (result.status !== "ok") return result;
+    try {
+      await pushNow();
+    } catch (err) {
+      return { status: "offline", message: messageOf(err) };
+    }
+  }
+  return result;
+}
+
+// --- Batched commits ---
+
+const pendingFiles = new Set<string>();
+let pendingMessages: string[] = [];
+let batchTimer: ReturnType<typeof setTimeout> | null = null;
+let batchFailed = false;
+
+function scheduleBatch(): void {
+  if (batchTimer) return;
+  const windowMs = Math.max(getConfig().sync.batch_window_ms ?? 5000, 1000);
+  batchTimer = setTimeout(() => {
+    batchTimer = null;
+    flushBatch().catch(() => {});
+  }, windowMs);
+  batchTimer.unref();
+}
+
+/** Throws when a commit would be lost, for example because no branch is checked out. */
+async function requireHealthyGit(): Promise<void> {
+  const problem = usesGit() ? findGitProblem(await getGitStatus()) : null;
+  if (problem) throw new Error(`The vault can't sync: ${problem}`);
+}
+
+async function commitPending(): Promise<void> {
+  if (batchTimer) clearTimeout(batchTimer);
+  batchTimer = null;
+  if (pendingFiles.size === 0) return;
+  const message = pendingMessages.length === 1 ? pendingMessages[0] : `batch: ${pendingMessages.join("; ")}`;
+  try {
+    if (usesGit() && isRebasing()) {
+      const repaired = await pullNow();
+      if (repaired.status === "conflict") throw new Error(repaired.message);
+    }
+    await requireHealthyGit();
+    await commit(message, [...pendingFiles]);
+  } catch (err) {
+    batchFailed = true; // kept, so the next save or sync tries again
+    throw err;
+  }
+  batchFailed = false;
+  pendingFiles.clear();
+  pendingMessages = [];
+}
+
+// --- Public operations ---
+
+export function flushBatch(): Promise<void> {
+  return withLock(async () => {
+    if (pendingFiles.size === 0) return;
+    await commitPending();
+    await pushNow().catch(() => {}); // the background sync retries
+  });
+}
+
+async function afterPending(fn: () => Promise<SyncResult>): Promise<SyncResult> {
+  try {
+    await commitPending();
+  } catch (err) {
+    return { status: "error", message: messageOf(err) };
+  }
+  return fn();
+}
+
+export function pull(): Promise<SyncResult> {
+  return withLock(() => afterPending(pullNow));
+}
+
+/** Pull, then push. */
+export function sync(): Promise<SyncResult> {
+  return withLock(() => afterPending(syncNow));
+}
+
+/**
+ * Runs a save: brings the vault up to date, lets `write` change files, then commits them.
+ * Throws without calling `write` when the vault is stuck, because the commit would be lost.
+ * `write` returns null when there turned out to be nothing to save.
+ */
+export function saveToVault<T>(
+  write: () => { result: T; message: string; files: string[] } | null
+): Promise<T | null> {
+  return withLock(async () => {
+    const batching = pendingFiles.size > 0 && !batchFailed && !isRebasing();
+    if (batching) {
+      await requireHealthyGit();
+    } else {
+      await commitPending();
+      const pulled = await pullNow();
+      if (pulled.status === "conflict" || pulled.status === "error") {
+        throw new Error(`Nothing was saved, because the vault can't sync. ${pulled.message}`);
+      }
+    }
+
+    const saved = write();
+    if (!saved) return null;
+
+    if (usesGit()) {
+      if (getConfig().sync.commit_strategy === "batched") {
+        for (const file of saved.files) pendingFiles.add(file);
+        pendingMessages.push(saved.message);
+        scheduleBatch();
+      } else {
+        await commit(saved.message, saved.files);
+        await pushNow().catch(() => {}); // offline, or another device was faster: the next sync retries
+      }
+    }
+    return saved.result;
+  });
+}

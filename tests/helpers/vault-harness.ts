@@ -2,12 +2,11 @@ import { execSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { flushBatch } from "../../src/vault.js";
+import { closeLocalState } from "../../src/local-state.js";
+import { flushBatch } from "../../src/sync.js";
 
 const DEFAULT_CONFIG_YAML = `version: "0.1"
 default_profile: null
-index:
-  auto_rebuild: true
 memory:
   max_body_length: 10000
 sync:
@@ -61,7 +60,6 @@ export async function createTempVault(): Promise<{ dir: string; cleanup: () => P
     "memories/project",
     "memories/reference",
     "profiles",
-    "index",
     ".elefante",
   ];
 
@@ -81,8 +79,9 @@ export async function createTempVault(): Promise<{ dir: string; cleanup: () => P
   return {
     dir,
     cleanup: async () => {
-      // Searching and reading queue a background commit, which must not race the deletion
+      // A queued commit must not race the deletion
       await flushBatch();
+      closeLocalState();
       rmSync(dir, { recursive: true, force: true });
     },
   };

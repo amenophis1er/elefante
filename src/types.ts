@@ -38,9 +38,6 @@ export interface MemoryMeta {
 export interface VaultConfig {
   version: string;
   default_profile: string | null;
-  index: {
-    auto_rebuild: boolean;
-  };
   memory: {
     max_body_length: number;
   };
@@ -55,9 +52,6 @@ export interface VaultConfig {
 export const DEFAULT_VAULT_CONFIG: VaultConfig = {
   version: "0.1",
   default_profile: null,
-  index: {
-    auto_rebuild: true,
-  },
   memory: {
     max_body_length: 10000,
   },
@@ -69,42 +63,14 @@ export const DEFAULT_VAULT_CONFIG: VaultConfig = {
   },
 };
 
-export interface Manifest {
-  generated_at: string;
-  version: string;
-  commit: string | null;
-  count: number;
-  memories: MemoryMeta[];
-}
-
-/** Posting list: term → list of memory IDs that contain it */
-type PostingList = Record<string, string[]>;
-
-export interface SearchIndex {
-  generated_at: string;
-  version: string;
-  /** Per-field keyword posting lists */
-  fields: {
-    name: PostingList;
-    description: PostingList;
-    tags: PostingList;
-    body: PostingList;
-  };
-  /** Trigram posting list (all fields merged, for fuzzy/prefix matching) */
-  trigrams: PostingList;
-  /** Number of indexed documents */
-  docCount: number;
-  /** Document frequency: how many docs contain each term (for IDF) */
-  df: Record<string, number>;
-}
-
 export interface SearchResult {
   memory: Memory;
   score: number;
 }
 
 export interface SyncResult {
-  status: "ok" | "conflict" | "error";
+  /** "offline" leaves the vault usable; "conflict" and "error" block saving until fixed. */
+  status: "ok" | "offline" | "conflict" | "error";
   message: string;
 }
 

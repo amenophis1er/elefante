@@ -7,8 +7,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { MEMORY_TYPES, memoryIdSchema } from "./types.js";
 import { createMemory, readMemory, updateMemory, deleteMemory } from "./memory.js";
-import { search, listMemories, invalidateCache } from "./indexer.js";
-import { isInitialized, pull, syncOnce, getConfig, flushBatch } from "./vault.js";
+import { search, listMemories } from "./indexer.js";
+import { isInitialized, getConfig } from "./vault.js";
+import { flushBatch, pull, sync } from "./sync.js";
 import { buildContext } from "./context.js";
 import { detectProfile } from "./profile.js";
 
@@ -27,13 +28,13 @@ function resolveAuthor(server: McpServer): string {
 
 export async function startMcpServer(): Promise<void> {
   if (!isInitialized()) {
-    console.error("Vault not initialized. Run `elefante init <repo-url>` first.");
+    console.error("Vault not initialized. Run `elefante init` first.");
     process.exit(1);
   }
 
   // Sync on startup
-  await pull();
-  invalidateCache();
+  const pulled = await pull();
+  if (pulled.status !== "ok") console.error(`Elefante could not sync: ${pulled.message}`);
 
   // Auto-detect project profile from cwd
   const detectedProfile = await detectProfile();
@@ -50,7 +51,7 @@ export async function startMcpServer(): Promise<void> {
     },
     {
       instructions: [
-        `You have access to Elefante v${pkg.version}, a persistent memory vault backed by Git.`,
+        `You have access to Elefante v${pkg.version}, a persistent memory vault of Markdown files.`,
         profileNote,
         "When the user asks you to remember something, store it using memory_write.",
         "When the user asks about their preferences, past decisions, or project context, search with memory_search first.",
@@ -225,7 +226,7 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     "memory_delete",
-    "Permanently delete a memory. The content is preserved in Git history.",
+    "Delete a memory. Its content stays in the change log on this computer, and in Git history if the vault uses Git.",
     {
       id: memoryIdSchema.describe("Memory ID to delete"),
     },
@@ -250,13 +251,12 @@ export async function startMcpServer(): Promise<void> {
     {},
     async () => {
       try {
-        const result = await pull();
+        const result = await sync();
         if (result.status !== "ok") {
           return errorResult(`Sync failed: ${result.message}`);
         }
-        invalidateCache();
         return {
-          content: [{ type: "text" as const, text: "Vault synced — pulled latest changes." }],
+          content: [{ type: "text" as const, text: `Vault synced. ${result.message}.` }],
         };
       } catch (err) {
         return errorResult(`Sync failed: ${err instanceof Error ? err.message : err}`);
@@ -272,7 +272,7 @@ export async function startMcpServer(): Promise<void> {
   const pollMs = Math.max(config.sync.poll_interval_s, 10) * 1000;
 
   const syncTimer = setInterval(() => {
-    syncOnce(() => invalidateCache()).catch(() => {});
+    sync().catch(() => {});
   }, pollMs);
 
   // Clean up on server close (chain with existing handler)

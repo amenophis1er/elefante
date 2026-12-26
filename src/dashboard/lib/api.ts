@@ -70,7 +70,7 @@ export const api = {
   },
 
   getMemory(id: string): Promise<Memory> {
-    return request(`/memories/${id}`);
+    return request(`/memories/${encodeURIComponent(id)}`);
   },
 
   createMemory(data: {
@@ -91,11 +91,11 @@ export const api = {
     description?: string;
     tags?: string[];
   }): Promise<Memory> {
-    return request(`/memories/${id}`, { method: "PUT", body: JSON.stringify(data) });
+    return request(`/memories/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) });
   },
 
   deleteMemory(id: string): Promise<{ deleted: boolean }> {
-    return request(`/memories/${id}`, { method: "DELETE" });
+    return request(`/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
 
   search(

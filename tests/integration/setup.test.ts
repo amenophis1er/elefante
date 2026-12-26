@@ -69,6 +69,24 @@ describe("elefante init", () => {
     expect(git("remote", "get-url", "origin").trim()).toBe(remote);
   });
 
+  it("accepts a relative folder for the vault", async () => {
+    mkdirSync(join(box.root, "data"));
+    box.env.ELEFANTE_VAULT_DIR = "data/vault";
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(await add("Here")).toMatchObject({ code: 0, stderr: "" });
+    expect(readdirSync(join(box.root, "data"))).toEqual(["vault"]);
+    expect(sent()).toMatch(/memories\/user\/mem_/);
+  });
+
+  it("compares the address with the remote that the vault really syncs with", async () => {
+    await box.run("init", remote);
+    const backup = join(box.root, "backup.git");
+    execFileSync("git", ["init", "-q", "--bare", backup], { env: box.env });
+    git("remote", "add", "backup", backup);
+    expect(await box.run("init", remote)).toMatchObject({ code: 0, stderr: "" });
+    expect(await box.run("init", backup)).toMatchObject({ code: 1, stderr: expect.stringContaining("already syncs with") });
+  });
+
   it("joins the branch that the repository uses", async () => {
     const work = join(box.root, "work");
     execFileSync("git", ["clone", "-q", remote, work], { env: box.env, stdio: "pipe" });

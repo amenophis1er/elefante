@@ -302,6 +302,15 @@ export async function getGitStatus(): Promise<GitStatus> {
   return status;
 }
 
+/** The remote that a branch syncs with, or null without one. */
+export async function findRemote(branch: string): Promise<string | null> {
+  const remotes = (await git(["remote"])).split("\n").filter(Boolean);
+  if (remotes.length <= 1) return remotes[0] ?? null;
+  const configured = await git(["config", `branch.${branch}.remote`]).then((out) => out.trim(), () => "");
+  if (remotes.includes(configured)) return configured;
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
 function gitDirHas(name: string): boolean {
   let dir = join(VAULT_DIR, ".git");
   try {

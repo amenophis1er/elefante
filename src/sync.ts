@@ -11,6 +11,7 @@ import {
   deleteVaultFile,
   explainGitError,
   findGitProblem,
+  findRemote,
   getConfig,
   getGitStatus,
   git,
@@ -199,14 +200,6 @@ function messageOf(err: unknown): string {
 const HOW_TO_RESOLVE =
   "To fix it, open the vault folder in a terminal, run `git pull --rebase`, edit the files, " +
   "then run `git add` on them and `git rebase --continue`.";
-
-async function findRemote(branch: string): Promise<string | null> {
-  const remotes = (await git(["remote"])).split("\n").filter(Boolean);
-  if (remotes.length <= 1) return remotes[0] ?? null;
-  const configured = await git(["config", `branch.${branch}.remote`]).then((out) => out.trim(), () => "");
-  if (remotes.includes(configured)) return configured;
-  return remotes.includes("origin") ? "origin" : remotes[0];
-}
 
 // A remote that doesn't answer can't take forever. Someone waits for a save, while a sync
 // may have a lot to bring in or send.

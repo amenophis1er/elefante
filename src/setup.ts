@@ -7,6 +7,8 @@ import { DEFAULT_VAULT_CONFIG, type SyncResult } from "./types.js";
 import {
   CONFIG_FILE,
   explainGitError,
+  findRemote,
+  getGitStatus,
   git,
   hideCredentials,
   isInitialized,
@@ -72,7 +74,7 @@ function sameUrl(a: string, b: string): boolean {
 /** Connects the vault that is already here to `url`. */
 async function addRemote(url: string): Promise<void> {
   if (usesGit()) {
-    const [remote] = (await git(["remote"])).split("\n").filter(Boolean);
+    const remote = await findRemote((await getGitStatus()).branch ?? "");
     const current = remote && (await git(["remote", "get-url", remote])).trim();
     if (current && sameUrl(current, url)) return;
     if (current) {

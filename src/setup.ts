@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import YAML from "yaml";
 import { VAULT_DIR } from "./auth.js";
-import { withVaultLock } from "./lock.js";
+import { withSetupLock, withVaultLock } from "./lock.js";
 import { sync } from "./sync.js";
 import { DEFAULT_VAULT_CONFIG, type SyncResult } from "./types.js";
 import {
@@ -35,7 +35,11 @@ export interface SetupResult {
  * Creates a vault on this computer, or one that syncs with `repoUrl`. Safe to run again: it
  * completes what an earlier attempt left unfinished, and adds sync to a vault without it.
  */
-export async function init(repoUrl?: string): Promise<SetupResult> {
+export function init(repoUrl?: string): Promise<SetupResult> {
+  return withSetupLock(() => setUp(repoUrl));
+}
+
+async function setUp(repoUrl?: string): Promise<SetupResult> {
   const created = !isInitialized();
   if (created && existsSync(VAULT_DIR) && readdirSync(VAULT_DIR).length > 0) {
     throw new Error(`${VAULT_DIR} already contains files that are not an Elefante vault. Move them, or choose another folder with ELEFANTE_VAULT_DIR.`);

@@ -278,6 +278,34 @@ exec '${real}' "$@"
     expect(await add("Works")).toMatchObject({ code: 0, stderr: "" });
   });
 
+  it("lets two setups at once take turns", async () => {
+    await box.run("init", remote);
+    await add("Shared");
+    rmSync(box.vault, { recursive: true });
+    await box.run("init");
+    await add("Local");
+
+    const bin = join(box.root, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
+    // Stays in the second fetch, by the sync, where the vault is not locked
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*) if [ -e '${bin}/used' ]; then touch '${bin}/syncing'; sleep 1; else touch '${bin}/used'; fi;; esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    const path = box.env.PATH;
+    box.env.PATH = `${bin}:${path}`;
+    const first = box.run("init", remote);
+    while (!existsSync(join(bin, "syncing"))) await new Promise((resolve) => setTimeout(resolve, 20));
+    box.env.PATH = path;
+    writeFileSync(join(box.vault, ".git/first"), "");
+    const second = box.run("init", remote);
+    expect(await first).toMatchObject({ code: 0, stderr: "" });
+    expect(await second).toMatchObject({ code: 0, stderr: "" });
+    expect(sent().match(/user\/mem_/g)).toHaveLength(2);
+    expect(existsSync(join(box.vault, ".git/first"))).toBe(true);
+  });
+
   it("undoes a connection to an empty repository when nothing can be committed", async () => {
     await box.run("init");
     const bin = join(box.root, "bin");

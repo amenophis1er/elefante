@@ -63,6 +63,23 @@ describe("parseMemoryFile", () => {
     expect(parse(`s: &s [1]\nmany: [${"*s, ".repeat(300)}]\ntags: [3.10]`).tags).toEqual(["3.10"]);
   });
 
+  it("reads a file with thousands of aliases quickly", () => {
+    const start = Date.now();
+    const aliases = Array.from({ length: 5_000 }, (_, i) => `k${i}: *a`).join("\n");
+    expect(parse(`name: 1.10\na: &a x\n${aliases}`).name).toBe("1.10");
+    expect(Date.now() - start).toBeLessThan(1_500);
+  });
+
+  it("accepts long compact lists and binary data, which have no aliases", () => {
+    expect(parse(`tags: [${"a,".repeat(6_000)}]`).tags).toHaveLength(6_000);
+    expect(() => parse(`data: [${"1,".repeat(12_000)}]`)).not.toThrow();
+    expect(() => parse(`data: !!binary ${"AAAA".repeat(3_000)}`)).not.toThrow();
+  });
+
+  it("does not take a quoted << for a merge", () => {
+    expect(parse('"<<": { profile: Wrong }\n<<: { profile: 3.10 }').profile).toBe("3.10");
+  });
+
   it("keeps numbers as written when they come from a merge", () => {
     expect(parse("a: &a { profile: 1.10, author: 2.0 }\nb: &b { profile: 1.20 }\n<<: [*a, *b]\nauthor: 3.0")).toMatchObject({ profile: "1.10", author: "3.0" });
     expect(parse("base: &b { tags: [3.10], profile: 3.10 }\n<<: *b")).toMatchObject({ tags: ["3.10"], profile: "3.10" });

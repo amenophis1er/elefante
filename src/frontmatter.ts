@@ -13,9 +13,10 @@ function refuseToRun(): never {
 function checkSize(fields: unknown, fileLength: number): void {
   let left = 2 * fileLength + 10_000;
   const visit = (value: unknown) => {
-    left -= typeof value === "string" ? value.length + 1 : 1;
+    left -= typeof value === "string" || value instanceof Uint8Array ? value.length + 1 : 1;
     if (left < 0) throw new Error("its YAML aliases stand for too much data");
-    if (typeof value !== "object" || value === null) return;
+    if (typeof value !== "object" || value === null || value instanceof Uint8Array) return;
+    if (Array.isArray(value)) return value.forEach(visit);
     for (const key in value) {
       left -= key.length;
       visit((value as Record<string, unknown>)[key]);
@@ -45,17 +46,20 @@ export function parseFrontmatter(content: string): { data: Record<string, any>; 
 // The other parser has already refused duplicate keys, and looking for them is slow here
 const AS_TEXT = { schema: "failsafe", uniqueKeys: false, logLevel: "error" } as const;
 
-/** The fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
-export function readFieldsAsText(content: string): Record<string, unknown> {
+/** These fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
+export function readFieldsAsText(content: string, names: string[]): Record<string, unknown> {
   const parse = (text: string) => {
     const document = YAML.parseDocument(text, AS_TEXT);
     const fields = new Map<string, unknown>();
     const merged = new Map<string, unknown>();
     for (const { key, value } of YAML.isMap(document.contents) ? document.contents.items : []) {
+      const name = String(YAML.isScalar(key) ? key.value : key);
+      const isMerge = name === "<<" && YAML.isScalar(key) && key.type === "PLAIN";
+      // Only what is asked for: each conversion can go through the whole document
+      if (!isMerge && !names.includes(name)) continue;
       try {
         const written = YAML.isNode(value) ? value.toJS(document) : value;
-        const name = String(YAML.isScalar(key) ? key.value : key);
-        if (name !== "<<") fields.set(name, written);
+        if (!isMerge) fields.set(name, written);
         else for (const [k, v] of [written].flat().flatMap((map) => Object.entries(map))) if (!merged.has(k)) merged.set(k, v);
       } catch {
         // one field that needs more than text says nothing about the others

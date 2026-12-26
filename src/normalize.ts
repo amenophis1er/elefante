@@ -49,7 +49,7 @@ export function parseMemoryFile(content: string, type: MemoryType, id: string, m
   const { data, body: rawBody } = parseFrontmatter(content);
   const body = rawBody.trim();
   const hasNumber = [data.name, data.description, data.profile, data.author, data.tags].flat().some((v) => typeof v === "number");
-  const written = hasNumber ? readFieldsAsText(content) : {};
+  const written = hasNumber ? readFieldsAsText(content, ["profile", "name", "description", "tags", "author"]) : {};
   const profile = toText(data.profile, written.profile);
   const created = toDate(data.created_at);
   const updated = toDate(data.updated_at);

@@ -43,7 +43,7 @@ export function parseFrontmatter(content: string): { data: Record<string, any>; 
 }
 
 // The other parser has already refused duplicate keys, and looking for them is slow here
-const AS_TEXT = { schema: "failsafe", uniqueKeys: false, logLevel: "error" } as const;
+const AS_TEXT = { schema: "failsafe", uniqueKeys: false, merge: true, logLevel: "error" } as const;
 
 /** The fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
 export function readFieldsAsText(content: string): Record<string, unknown> {

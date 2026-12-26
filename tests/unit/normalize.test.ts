@@ -58,6 +58,10 @@ describe("parseMemoryFile", () => {
     expect(parse("profile: [owner/repo]").profile).toBe('["owner/repo"]');
   });
 
+  it("keeps numbers as written when they come from a merge", () => {
+    expect(parse("base: &b { tags: [3.10], profile: 3.10 }\n<<: *b")).toMatchObject({ tags: ["3.10"], profile: "3.10" });
+  });
+
   it("reads `profile: global` as no profile", () => {
     expect(parse("profile: global").profile).toBeNull();
   });

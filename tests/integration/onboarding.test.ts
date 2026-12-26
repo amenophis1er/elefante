@@ -122,7 +122,7 @@ describe("the copy that agents start", () => {
 
   it("is installed once, and updated without touching the agents' settings", async () => {
     installAgents(box, "claude", "codex");
-    const [first, second, third] = ["7.0.0", "7.1.0", "7.2.0"].map((version) => installPackage(box, version));
+    const [first, second] = ["7.0.0", "7.1.0"].map((version) => installPackage(box, version));
     expect(await setup(first)).toMatchObject({ code: 0, stderr: "" });
     expect(await started()).toBe("7.0.0");
     const before = readFileSync(home(".claude.json"), "utf-8");
@@ -135,8 +135,13 @@ describe("the copy that agents start", () => {
     expect(await started()).toBe("7.1.0");
     expect(readFileSync(home(".claude.json"), "utf-8")).toBe(before);
     expect(versions()).toEqual(["7.0.0", "7.1.0"]); // open sessions still use the old one
+  });
 
-    await setup(third);
+  it("is kept with the one before, and never replaced by an older one", async () => {
+    installAgents(box, "claude");
+    const [first, second, third] = ["7.0.0", "7.1.0", "7.2.0"].map((version) => installPackage(box, version));
+    // Installs too, without connecting agents
+    for (const cli of [first, second, third]) expect(await finished(box.startNode(cli, "connect", "--print"))).toMatchObject({ code: 0 });
     expect(versions()).toEqual(["7.1.0", "7.2.0"]);
     // An old version that npx still had
     const result = await setup(second);

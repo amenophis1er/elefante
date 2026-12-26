@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, statSync } from "node:fs";
+import { isUtf8 } from "node:buffer";
 import { join } from "node:path";
 import { nanoid } from "nanoid";
 import type {
@@ -9,12 +10,12 @@ import type {
   UpdateMemoryInput,
 } from "./types.js";
 import { MEMORY_TYPES, isValidMemoryId } from "./types.js";
-import { getConfig, readVaultFile, vaultFileExists } from "./vault.js";
+import { getConfig, readVaultBytes, readVaultFile, vaultFileExists } from "./vault.js";
 import { saveToVault } from "./sync.js";
 import { forgetAccess, keepAccess, readAccess, readAccessOf, recordAccess, recordChange } from "./local-state.js";
 import type { Access } from "./local-state.js";
 import { VAULT_DIR } from "./auth.js";
-import { stringifyFrontmatter } from "./frontmatter.js";
+import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { parseMemoryFile } from "./normalize.js";
 
 function generateId(): string {
@@ -29,15 +30,21 @@ function now(): string {
   return new Date().toISOString();
 }
 
-function serializeMemory(memory: Memory): string {
+/** `extra` has fields that Elefante doesn't know, which people may have added for other programs. */
+function serializeMemory(memory: Memory, extra: Record<string, unknown> = {}): string {
   // Counters stay on this computer: writing them here would change synced files on every search
   const { body, access_count: _count, last_accessed_at: _last, ...frontmatterData } = memory;
-  return stringifyFrontmatter(body, frontmatterData);
+  const unknown = Object.entries(extra).filter(([field]) => !Object.hasOwn(memory, field));
+  return stringifyFrontmatter(body, { ...frontmatterData, ...Object.fromEntries(unknown) });
 }
 
 export function readMemoryFile(path: string, type: MemoryType, id: string): Memory {
   try {
-    return parseMemoryFile(readVaultFile(path), type, id, statSync(join(VAULT_DIR, path)).mtime);
+    const bytes = readVaultBytes(path);
+    if (!bytes) throw new Error("it is gone");
+    // An update would write such a file back damaged
+    if (!isUtf8(bytes) || bytes.includes(0)) throw new Error("it is not UTF-8 text");
+    return parseMemoryFile(bytes.toString("utf-8"), type, id, statSync(join(VAULT_DIR, path)).mtime);
   } catch (err) {
     // The rest of a YAML error is a drawing of the place
     const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].replace(/:$/, "");
@@ -118,6 +125,7 @@ export async function updateMemory(input: UpdateMemoryInput): Promise<Memory | n
     const memory = readMemory(input.id);
     if (!memory) return null;
     const oldPath = memoryPath(memory.type, input.id);
+    const { data } = parseFrontmatter(readVaultFile(oldPath));
 
     if (input.name !== undefined) memory.name = input.name;
     if (input.type !== undefined) memory.type = input.type;
@@ -127,7 +135,7 @@ export async function updateMemory(input: UpdateMemoryInput): Promise<Memory | n
     memory.updated_at = now();
 
     const newPath = memoryPath(memory.type, input.id);
-    const content = serializeMemory(memory);
+    const content = serializeMemory(memory, data);
     return {
       result: memory,
       message: `update: ${memory.name}`,
@@ -220,6 +228,23 @@ export function listMemoryFiles(skipped: SkippedFile[] = []): MemoryFile[] {
     }
   }
   return files;
+}
+
+/** Markdown files that are nowhere a memory is looked for. */
+export function listMisplacedFiles(): SkippedFile[] {
+  if (!vaultFileExists("memories")) return [];
+  return (readdirSync(join(VAULT_DIR, "memories"), { recursive: true }) as string[])
+    .map((path) => path.replaceAll("\\", "/"))
+    .filter((path) => {
+      const [type, name, ...deeper] = path.split("/");
+      const isInPlace = MEMORY_TYPES.includes(type as MemoryType) && deeper.length === 0 && name?.endsWith(".md");
+      return /\.(md|markdown)$/i.test(path) && !isInPlace;
+    })
+    .sort()
+    .map((path) => ({
+      path: `memories/${path}`,
+      reason: `memories are .md files directly in memories/${MEMORY_TYPES.join(", memories/")}`,
+    }));
 }
 
 export function listAllMemories(): Memory[] {

@@ -1,4 +1,5 @@
 import matter from "gray-matter";
+import YAML from "yaml";
 
 function refuseToRun(): never {
   throw new Error("JavaScript frontmatter is not allowed");
@@ -19,6 +20,16 @@ export function parseFrontmatter(content: string): { data: Record<string, any>; 
     throw new Error("Frontmatter must be a set of fields, such as `name: My memory`");
   }
   return { data, body: file.content };
+}
+
+/** The fields as they are written, all text: `3.10` stays "3.10". Empty when that can't be told. */
+export function readFieldsAsText(content: string): Record<string, unknown> {
+  const parse = (text: string) => YAML.parse(text, { schema: "failsafe", logLevel: "error" }) ?? {};
+  try {
+    return matter(content, { language: "yaml", engines: { javascript: refuseToRun, yaml: { parse } } }).data;
+  } catch {
+    return {};
+  }
 }
 
 export function stringifyFrontmatter(body: string, data: object): string {

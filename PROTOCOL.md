@@ -200,12 +200,16 @@ People may edit memory files, so an implementation MUST accept any YAML value in
 | In the file | Read as |
 |---|---|
 | A date without quotes | ISO 8601 text |
+| A date and time without a time zone | UTC |
 | `created_at` or `updated_at` missing or not a date | The other one, or the file's own modification time |
 | `name` missing | The first line of the text, or the ID |
 | `tags` as text | A list, split at commas |
-| Numbers and other values where text is expected | Text |
+| Numbers and other values where text is expected | Text, with numbers as they are written: the tag `3.10` is not `3.1` |
+| `profile: global` | No profile |
 
-A file in a memory folder that can't be used, because its frontmatter is not valid YAML or its name is not a memory ID, MUST be reported with its path and the reason. It MUST NOT hide other memories.
+A file in a memory folder that can't be used, because its frontmatter is not valid YAML it is not UTF-8 text, or its name is not a memory ID, MUST be reported with its path and the reason. It MUST NOT hide other memories. YAML aliases can make a tiny file stand for gigabytes of text, so an implementation MUST limit what it writes out.
+
+An update MUST keep fields it does not know. YAML comments may be lost.
 
 ### 3.6 Memory Lifecycle
 

@@ -67,6 +67,35 @@ describe("files edited by hand", () => {
     expect(fixed.stderr).toBe("");
   });
 
+  it("are never written back damaged, and keep fields that Elefante doesn't know", async () => {
+    const latin1 = Buffer.from("---\nname: Cafe\n---\ncr\xe8me br\xfbl\xe9e\n", "latin1");
+    writeFileSync(file("mem_latin.md"), latin1);
+    expect((await askServer("memory_update", { id: "mem_latin", description: "x" })).text).toContain("not UTF-8");
+    expect(readFileSync(file("mem_latin.md"))).toEqual(latin1);
+
+    writeFileSync(file("mem_extra.md"), "---\nname: Extra\ntags: [3.10]\nsource: https://example.com\naliases: [one, two]\naccess_count: 4\n---\ntext\n");
+    await askServer("memory_update", { id: "mem_extra", description: "x" });
+    const saved = readFileSync(file("mem_extra.md"), "utf-8");
+    expect(saved).toMatch(/source: 'https:\/\/example.com'[^]*aliases:\n\s+- one\n\s+- two/);
+    expect(saved).toContain("'3.10'");
+    expect(saved).not.toContain("access_count");
+  });
+
+  it("are reported in the wrong folder too, and status counts only memories", async () => {
+    mkdirSync(join(box.vault, "memories/user/work"));
+    for (const name of ["user/work/mem_sub.md", "mem_top.md", "user/mem_x.markdown", "user/mem_upper.MD"]) {
+      writeFileSync(join(box.vault, "memories", name), "---\nname: Lost\n---\ntext\n");
+    }
+    const { stdout } = await box.run("status");
+    expect(stdout).toMatch(/Memories: +3\n/);
+    for (const name of ["user/work/mem_sub.md", "mem_top.md", "user/mem_x.markdown", "user/mem_upper.MD"]) {
+      expect(stdout).toContain(`memories/${name}: memories are .md files directly in memories/user`);
+    }
+    writeFileSync(join(box.root, "not-a-folder"), "");
+    box.env.ELEFANTE_STATE_DIR = join(box.root, "not-a-folder/state");
+    expect(await box.run("status")).toMatchObject({ code: 0, stdout: expect.stringContaining("Index:     not available") });
+  });
+
   it("can be updated, which keeps what was there, or deleted even when unreadable", async () => {
     utimesSync(file("mem_c.md"), new Date(), new Date("2026-03-03T03:03:03Z"));
     await askServer("memory_update", { id: "mem_c", description: "A fruit" });

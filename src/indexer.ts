@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Memory, MemoryMeta, MemoryType, SearchResult } from "./types.js";
 import { readAccess, snapshot, transaction, withIndex } from "./local-state.js";
-import { listMemoryFiles, memoryToMeta, readMemory, readMemoryFile, touchMemory, type SkippedFile } from "./memory.js";
+import { listMemoryFiles, listMisplacedFiles, memoryToMeta, readMemory, readMemoryFile, touchMemory, type SkippedFile } from "./memory.js";
 
 // --- Stop words ---
 
@@ -222,7 +222,14 @@ export function listSkippedFiles(): SkippedFile[] {
     refresh(db);
     return db.prepare("SELECT path, reason FROM unreadable ORDER BY path").all() as unknown as SkippedFile[];
   });
-  return [...skipped, ...unreadable.map((file) => ({ ...file }))];
+  return [...skipped, ...listMisplacedFiles(), ...unreadable.map((file) => ({ ...file }))];
+}
+
+export function countMemories(): number {
+  return withIndex((db) => {
+    refresh(db);
+    return (db.prepare("SELECT count(*) AS count FROM memories").get() as { count: number }).count;
+  });
 }
 
 function loadMetas(db: DatabaseSync): Map<number, MemoryMeta> {

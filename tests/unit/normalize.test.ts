@@ -12,6 +12,8 @@ describe("parseMemoryFile", () => {
     ["created_at: 2026-04-14T10:30:00Z", "2026-04-14T10:30:00.000Z", "2026-04-14T10:30:00.000Z"],
     ["updated_at: 2026-04-14T10:30:00Z\ncreated_at: last week", "2026-04-14T10:30:00.000Z", "2026-04-14T10:30:00.000Z"],
     ["created_at: someday\nupdated_at: [1]", MODIFIED.toISOString(), MODIFIED.toISOString()],
+    ['updated_at: "2026-04-14T10:30:00"', "2026-04-14T10:30:00.000Z", "2026-04-14T10:30:00.000Z"],
+    ["updated_at: 2026-04-14 10:30", "2026-04-14T10:30:00.000Z", "2026-04-14T10:30:00.000Z"],
     ["name: x", MODIFIED.toISOString(), MODIFIED.toISOString()],
   ])("dates: %j", (frontmatter, created_at, updated_at) => {
     expect(parse(frontmatter)).toMatchObject({ created_at, updated_at });
@@ -21,6 +23,7 @@ describe("parseMemoryFile", () => {
     ["name: 2026", "2026"],
     ["name: 2026-04-14", "2026-04-14"],
     ["name: false", "false"],
+    ["name: 1.10", "1.10"],
     ["name:", "Some text"],
     ["name: '  '", "Some text"],
     ["type: user", "Some text"],
@@ -40,6 +43,8 @@ describe("parseMemoryFile", () => {
     ["tags: work, home", ["work", "home"]],
     ["tags: 7", ["7"]],
     ["tags:", []],
+    ["tags: [python, 3.10, 007, 12:30, 1_000, 0x1F, 1e3]", ["python", "3.10", "007", "12:30", "1_000", "0x1F", "1e3"]],
+    ["tags: 1.10", ["1.10"]],
   ])("tags: %j", (frontmatter, tags) => {
     expect(parse(frontmatter).tags).toEqual(tags);
   });
@@ -51,6 +56,16 @@ describe("parseMemoryFile", () => {
     expect(parse("importance: '4'").importance).toBe(4);
     // Must not become global, which would show it in every project
     expect(parse("profile: [owner/repo]").profile).toBe('["owner/repo"]');
+  });
+
+  it("reads `profile: global` as no profile", () => {
+    expect(parse("profile: global").profile).toBeNull();
+  });
+
+  it.each(["name", "tags", "profile"])("refuses a tiny file that stands for gigabytes: %s", (field) => {
+    const levels = Array.from({ length: 9 }, (_, i) => `a${i}: &a${i} [${Array(9).fill(i ? `*a${i - 1}` : '"lol"').join(", ")}]`);
+    expect(() => parse(`${levels.join("\n")}\n${field}: *a8`)).toThrow("too much data");
+    expect(() => parse(`a: &a [*a]\n${field}: *a`)).toThrow();
   });
 
   it.each(["just text", "- a\n- b", "name: [", "a: 1\na: 2"])("refuses frontmatter that isn't a set of fields: %j", (frontmatter) => {
